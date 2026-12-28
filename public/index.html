@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Congress reader</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-pane="list">
+  <nav class="panes" aria-label="Panels">
+    <button type="button" data-show="list">Documents</button>
+    <button type="button" data-show="reader">Reader</button>
+    <button type="button" data-show="notes">Annotations</button>
+  </nav>
+
+  <aside class="list" aria-label="Documents">
+    <header>
+      <h2>Documents</h2>
+      <div class="filters">
+        <select id="congress" aria-label="Congress"></select>
+        <select id="type" aria-label="Document type">
+          <option value="">All types</option>
+          <option value="hr">House bills</option>
+          <option value="s">Senate bills</option>
+          <option value="hjres">House joint res.</option>
+          <option value="sjres">Senate joint res.</option>
+          <option value="hconres">House concurrent res.</option>
+          <option value="sconres">Senate concurrent res.</option>
+          <option value="hres">House simple res.</option>
+          <option value="sres">Senate simple res.</option>
+        </select>
+      </div>
+      <input id="filter" type="search" placeholder="Filter loaded documents" aria-label="Filter loaded documents">
+    </header>
+    <div class="scroll">
+      <ul id="bills"></ul>
+      <p id="list-status" class="status" role="status"></p>
+      <button id="more" type="button" hidden>Load more</button>
+    </div>
+  </aside>
+
+  <main class="reader">
+    <header id="doc-header" hidden>
+      <div class="doc-line">
+        <span id="doc-label"></span>
+        <select id="version" aria-label="Text version"></select>
+        <a id="doc-source" target="_blank" rel="noopener">Original</a>
+      </div>
+      <h1 id="doc-title"></h1>
+    </header>
+    <div class="scroll" id="doc-scroll" tabindex="0" aria-label="Document text">
+      <p id="doc-status" class="status" role="status">Choose a document from the list to read it here.</p>
+      <pre id="doc-text"></pre>
+    </div>
+  </main>
+
+  <aside class="notes" aria-label="Annotations">
+    <header>
+      <h2>Annotations</h2>
+      <div class="scope" role="group" aria-label="Show annotations from">
+        <button type="button" data-scope="document" aria-pressed="true">This document</button>
+        <button type="button" data-scope="all" aria-pressed="false">All documents</button>
+      </div>
+    </header>
+    <div class="scroll">
+      <p id="notes-status" class="status" role="status"></p>
+      <div id="annotations"></div>
+    </div>
+  </aside>
+
+  <div id="toolbar" role="toolbar" aria-label="Highlight selection" hidden>
+    <button type="button" data-color="red">Red <kbd>R</kbd></button>
+    <button type="button" data-color="blue">Blue <kbd>B</kbd></button>
+  </div>
+</body>
+</html>
