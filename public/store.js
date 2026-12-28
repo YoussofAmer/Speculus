@@ -1,26 +1,121 @@
-// Annotation storage. Uses localStorage; to sync with a backend, replace the
-// bodies of load() and save() and keep the exported functions the same.
+// Annotation storage. Annotations live in the server's database; this module keeps
+// a copy in memory so the page can read them instantly, and saves changes behind it.
 //
 // Annotation: { id, doc: {congress, type, number, title}, version,
 //               start, end, quote, color: "red" | "blue", note, createdAt }
 // start/end are character offsets into that version's text.
-const KEY = "congress-reader:annotations";
-let items = load();
+const URL_BASE = "/api/annotations";
+const OLD_KEY = "congress-reader:annotations"; // where notes lived before the database
+const IMPORTED_KEY = "congress-reader:imported";
+const SAVE_DELAY = 400;
+const RETRY_DELAY = 5000;
 
-function load() {
+let items = [];
+let revision = 0; // changes whenever items or their saved state may have changed
+const unsaved = new Set(); // ids to send; an id missing from items means "delete it"
+let sending = null;
+let timer;
+let failing = false;
+const tabs = new BroadcastChannel("congress-reader:annotations");
+
+async function request(url, options) {
+  const response = await fetch(url, options);
+  if (response.ok) return response.json();
+  const error = new Error((await response.json().catch(() => ({}))).error ?? "Something went wrong.");
+  error.rejected = response.status >= 400 && response.status < 500; // retrying will not help
+  throw error;
+}
+
+function send(id) {
+  const url = `${URL_BASE}/${encodeURIComponent(id)}`;
+  const item = items.find((a) => a.id === id);
+  if (!item) return request(url, { method: "DELETE", keepalive: true });
+  const body = JSON.stringify(item);
+  // keepalive lets a save finish after the page closes, but browsers cap its size at 64 KB.
+  return request(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive: body.length < 20000 });
+}
+
+function changed(id) {
+  revision++;
+  unsaved.add(id);
+  schedule(SAVE_DELAY);
+}
+
+function schedule(delay) {
+  clearTimeout(timer);
+  timer = setTimeout(flush, delay);
+}
+
+async function flush() {
+  if (sending) return schedule(SAVE_DELAY);
   try {
-    return JSON.parse(localStorage.getItem(KEY)) ?? [];
-  } catch {
-    return [];
+    for (const id of [...unsaved]) {
+      unsaved.delete(id);
+      sending = id;
+      try {
+        await send(id);
+      } catch (error) {
+        if (!error.rejected) unsaved.add(id);
+        throw error;
+      } finally {
+        sending = null;
+        revision++;
+      }
+    }
+    failing = false;
+    tabs.postMessage("changed");
+  } catch (error) {
+    if (unsaved.size) schedule(RETRY_DELAY);
+    if (error.rejected) {
+      alert(`An annotation could not be saved: ${error.message}`);
+    } else if (!failing) {
+      failing = true;
+      alert("Your annotations are not being saved. Check that server.py is running and keep this page open; it will keep trying.");
+    }
   }
 }
 
-function save() {
+/** Reads everything from the server, keeping local changes that are not saved yet. */
+async function refresh() {
+  let saved, before;
+  do {
+    before = revision;
+    saved = await request(URL_BASE);
+  } while (before !== revision);
+  const isLocal = (a) => unsaved.has(a.id) || a.id === sending;
+  items = [...saved.filter((a) => !isLocal(a)), ...items.filter(isLocal)];
+}
+
+/** Copies notes from this browser's old storage once. The old copy is left in place. */
+async function importOld() {
+  let old;
   try {
-    localStorage.setItem(KEY, JSON.stringify(items));
+    if (localStorage.getItem(IMPORTED_KEY)) return;
+    old = JSON.parse(localStorage.getItem(OLD_KEY)) ?? [];
   } catch {
-    alert("This annotation could not be saved: browser storage is full or blocked.");
+    return;
   }
+  const known = new Set(items.map((a) => a.id));
+  let rejected = 0;
+  for (const a of old) {
+    if (known.has(a.id)) continue;
+    items.push(a);
+    try {
+      await send(a.id);
+    } catch (error) {
+      items.pop();
+      if (!error.rejected) throw error; // try the import again on the next visit
+      rejected++;
+    }
+  }
+  try { localStorage.setItem(IMPORTED_KEY, new Date().toISOString()); } catch {}
+  if (rejected) alert(`${rejected} older annotation(s) could not be imported. They are still in this browser's storage.`);
+}
+
+/** Call once, before anything else. */
+export async function init() {
+  await refresh();
+  await importOld();
 }
 
 export const all = () => items;
@@ -30,26 +125,25 @@ export const forVersion = (version) =>
 export function add(data) {
   const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", createdAt: new Date().toISOString(), ...data };
   items.push(annotation);
-  save();
+  changed(annotation.id);
   return annotation;
 }
 
 export function update(id, changes) {
   items = items.map((a) => (a.id === id ? { ...a, ...changes } : a));
-  save();
+  changed(id);
 }
 
 export function remove(id) {
   items = items.filter((a) => a.id !== id);
-  save();
+  changed(id);
 }
 
 // Keep other open tabs in step.
 export function onExternalChange(callback) {
-  addEventListener("storage", (event) => {
-    if (event.key === KEY || event.key === null) {
-      items = load();
-      callback();
-    }
-  });
+  tabs.addEventListener("message", () => refresh().then(callback, () => {}));
 }
+
+// Send whatever is waiting when the page closes, and warn first if saving is failing.
+addEventListener("pagehide", () => { for (const id of unsaved) send(id).catch(() => {}); });
+addEventListener("beforeunload", (event) => { if (failing && unsaved.size) event.preventDefault(); });

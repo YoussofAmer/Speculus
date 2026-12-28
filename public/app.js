@@ -302,6 +302,11 @@ for (let c = currentCongress; c >= 103; c--) {
   const year = 1789 + (c - 1) * 2;
   $("congress").add(new Option(`${c} (${year}–${String(year + 1).slice(2)})`, c));
 }
+try {
+  await store.init();
+} catch {
+  alert("Your saved annotations could not be loaded. Check that server.py is running, then reload the page.");
+}
 renderAnnotations();
 loadBills({ reset: true });
 let last = null;
