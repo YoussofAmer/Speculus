@@ -70,7 +70,7 @@ def fetch(url, headers=None):
     hit = _cache.get(url)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    request = Request(url, headers={"User-Agent": "congress-reader/1.0", **(headers or {})})
+    request = Request(url, headers={"User-Agent": "speculus/1.0", **(headers or {})})
     with urlopen(request, timeout=30) as response:
         body = response.read().decode("utf-8", "replace")
     if len(_cache) >= CACHE_ENTRIES:
@@ -422,7 +422,7 @@ if __name__ == "__main__":
     db.init()
     port = int(os.environ.get("PORT", 8000))
     server = ThreadingHTTPServer(("0.0.0.0" if is_public() else "127.0.0.1", port), partial(Handler, directory=str(ROOT / "public")))
-    print(f"Congress reader: http://localhost:{port}", flush=True)
+    print(f"Speculus: http://localhost:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -129,7 +129,7 @@ def connect():
         with _pool.connection() as connection:
             yield _Postgres(connection)
         return
-    path = os.environ.get("DB_PATH") or Path(__file__).resolve().parent / "glasslaw.db"
+    path = os.environ.get("DB_PATH") or Path(__file__).resolve().parent / "speculus.db"
     connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -153,9 +153,13 @@ def init():
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
         return
-    import psycopg
-    from psycopg.rows import dict_row
-    from psycopg_pool import ConnectionPool
+    try:
+        import psycopg
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+    except ImportError:
+        raise SystemExit("DATABASE_URL is set, but the PostgreSQL driver is missing. Start the server with "
+                         ".venv/bin/python, or see requirements.txt.")
     Errors = (sqlite3.Error, psycopg.Error)
     # Neon sleeps when idle and drops its connections, so check each one before using it.
     # Its connection pooler does not keep prepared statements, so do not make any.

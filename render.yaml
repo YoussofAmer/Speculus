@@ -1,7 +1,7 @@
 # Render reads this file when you choose New > Blueprint. Secrets are typed into Render, never here.
 services:
   - type: web
-    name: glasslaw
+    name: speculus
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt

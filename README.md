@@ -1,4 +1,4 @@
-# Congress reader
+# Speculus
 
 A three-panel boilerplate: documents from the [Congress.gov API](https://github.com/LibraryOfCongress/api.congress.gov)
 on the left, the open document in the middle, and your annotations on the right.
@@ -37,8 +37,9 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 
 ## Good to know
 
-- Locally, everything is stored in `glasslaw.db`, created on first run and ignored by git. Back it up to keep
+- Locally, everything is stored in `speculus.db`, created on first run and ignored by git. Back it up to keep
   your notes. With `DATABASE_URL` set, everything is stored in that PostgreSQL database instead.
+  That needs the driver in `requirements.txt`; if you installed it in `.venv`, start with `.venv/bin/python server.py`.
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left (blue),
   moderate (purple) and conservative (red) voters.
