@@ -1,0 +1,20 @@
+# Render reads this file when you choose New > Blueprint. Secrets are typed into Render, never here.
+services:
+  - type: web
+    name: glasslaw
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /
+    envVars:
+      - key: PUBLIC
+        value: "1"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: ADDRESS_SALT # keeps the stored sign-up addresses unreadable
+        generateValue: true
+      - key: DATABASE_URL # the connection string from Neon
+        sync: false
+      - key: CONGRESS_API_KEY
+        sync: false

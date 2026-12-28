@@ -179,8 +179,10 @@ dialog label input:not([type="radio"]) { display: block; width: 100%; margin-top
 fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; }
 #party label { margin-bottom: 4px; }
 #party p { color: var(--muted); font-size: 13px; }
-#login-error { color: var(--red); }
-#login-error:not(:empty) { margin-bottom: 10px; }
+.error { color: var(--red); }
+.error:not(:empty) { margin-bottom: 10px; }
+#delete-account p { margin-bottom: 10px; }
+.actions .danger { color: var(--red); font-weight: 650; }
 .actions .primary { color: var(--ink); font-weight: 650; }
 
 /* Narrow screens: one panel at a time */

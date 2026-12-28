@@ -5,7 +5,7 @@ on the left, the open document in the middle, and your annotations on the right.
 
 ## Run
 
-Needs Python 3.9+ and nothing else.
+Needs Python 3.9+ and nothing else (SQLite 3.35+, which comes with it).
 
     cp .env.example .env    # then paste in your API key
     python3 server.py       # http://localhost:8000
@@ -13,12 +13,22 @@ Needs Python 3.9+ and nothing else.
 Get a free key at https://api.congress.gov/sign-up/. Without one the app uses
 `DEMO_KEY`, which works but hits its rate limit quickly.
 
+## Put it online for free
+
+[Render](https://render.com) runs the site and [Neon](https://neon.com) keeps the database.
+
+1. In Neon, create a project and copy its connection string (it starts with `postgresql://`).
+2. In Render, choose **New > Blueprint** and pick this repository. Render reads `render.yaml`.
+3. When asked, paste the Neon string as `DATABASE_URL` and your Congress.gov key as `CONGRESS_API_KEY`.
+
+Free Render sites sleep after 15 minutes without visitors and take up to a minute to wake.
+
 ## Files
 
 - `server.py`: serves `public/`, proxies the API (keeping the key off the page), fetches document text and handles accounts, annotations and votes
 - `categories.py`: the categories and the words that sort bills into them; edit the words to tune it
 - `auth.py`: password hashing, session tokens and login throttling
-- `db.py`: the SQLite tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query
+- `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query
 - `public/app.js`: the three panels and their events
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
 - `public/layout.js`: finds the paragraphs, headings and tables in a bill's plain text
@@ -27,12 +37,14 @@ Get a free key at https://api.congress.gov/sign-up/. Without one the app uses
 
 ## Good to know
 
-- Everything is stored in `glasslaw.db`, created on first run and ignored by git. Back it up to keep your notes.
+- Locally, everything is stored in `glasslaw.db`, created on first run and ignored by git. Back it up to keep
+  your notes. With `DATABASE_URL` set, everything is stored in that PostgreSQL database instead.
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left (blue),
   moderate (purple) and conservative (red) voters.
-- Before putting this online: serve it over HTTPS, add `Secure` to the session cookie, and add password resets.
+- `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 5 new accounts per
+  network address per day. There is no password reset yet.
 - Annotations belong to one text version of a bill, because positions differ between versions.
 - The API has no keyword search for bills, so the filter box and category counts only cover documents already loaded.
 - Until a bill is opened, its category is a guess from the words in its title or its committee, so some are wrong.
-- The server listens on localhost only and is meant for development.
+- Without `PUBLIC=1` the server listens on localhost only.

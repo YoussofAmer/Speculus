@@ -1,10 +1,15 @@
-"""SQLite storage for bills, their text versions, accounts, annotations and votes.
+"""Storage for bills, their text versions, accounts, annotations and votes.
 
-The file is created on first run. Set DB_PATH in .env to keep it elsewhere.
+Uses PostgreSQL when DATABASE_URL is set, as it is online. Otherwise it uses a SQLite file,
+created on first run; set DB_PATH in .env to keep that elsewhere. Every query below runs on
+both, so write :name for parameters and stick to SQL that both understand.
 """
 import os
+import re
 import sqlite3
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Party -> the colour its votes are counted under.
@@ -12,21 +17,29 @@ PARTIES = {"left": "blue", "moderate": "purple", "conservative": "red"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-    id            INTEGER PRIMARY KEY,
-    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    id            {identity},
+    username      TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     party         TEXT NOT NULL CHECK (party IN ('left', 'moderate', 'conservative')),
-    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    created_at    TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users (lower(username));
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL
+    expires_at BIGINT NOT NULL
 );
 
+-- Recent sign-ups per address, kept for one day. The address is stored only as a keyed hash.
+CREATE TABLE IF NOT EXISTS signups (
+    address_hash TEXT NOT NULL,
+    created_at   BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS signups_address ON signups (address_hash, created_at);
+
 CREATE TABLE IF NOT EXISTS bills (
-    id                 INTEGER PRIMARY KEY,
+    id                 {identity},
     congress           INTEGER NOT NULL,
     type               TEXT NOT NULL,
     number             INTEGER NOT NULL,
@@ -34,7 +47,7 @@ CREATE TABLE IF NOT EXISTS bills (
     latest_action      TEXT,
     latest_action_date TEXT,
     policy_area        TEXT,                  -- official category, known once the bill is opened
-    updated_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at         TEXT NOT NULL,
     UNIQUE (congress, type, number)
 );
 
@@ -61,7 +74,7 @@ CREATE TABLE IF NOT EXISTS annotations (
     note         TEXT NOT NULL DEFAULT '',
     status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'hidden')),
     created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at   TEXT NOT NULL,
     CHECK (end_offset > start_offset)
 );
 CREATE INDEX IF NOT EXISTS annotations_version ON annotations (version_id, start_offset);
@@ -76,17 +89,48 @@ CREATE TABLE IF NOT EXISTS votes (
     PRIMARY KEY (annotation_id, voter_id)
 );
 CREATE INDEX IF NOT EXISTS votes_author ON votes (author_id);
+CREATE INDEX IF NOT EXISTS votes_voter ON votes (voter_id);
 """
 
+DAY = 86400
+Errors = (sqlite3.Error,)  # what callers should catch; init() adds PostgreSQL's
+_pool = None
 
-def path():
-    return Path(os.environ.get("DB_PATH") or Path(__file__).resolve().parent / "glasslaw.db")
+
+class TooManySignups(Exception):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class _Postgres:
+    """Gives a PostgreSQL connection the two methods the queries use."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    @staticmethod
+    def _sql(sql):
+        return re.sub(r":([a-z_]+)", r"%(\1)s", sql)
+
+    def execute(self, sql, params=None):
+        return self.connection.execute(self._sql(sql) if params else sql, params)
+
+    def executemany(self, sql, rows):
+        self.connection.cursor().executemany(self._sql(sql), rows)
 
 
 @contextmanager
 def connect():
-    """One connection per use: commits on success, rolls back on error, always closes."""
-    connection = sqlite3.connect(path(), timeout=10)
+    """One transaction: commits on success and rolls back on error."""
+    if _pool:
+        with _pool.connection() as connection:
+            yield _Postgres(connection)
+        return
+    path = os.environ.get("DB_PATH") or Path(__file__).resolve().parent / "glasslaw.db"
+    connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     try:
@@ -97,56 +141,104 @@ def connect():
 
 
 def init():
+    global _pool, Errors
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        with connect() as c:
+            c.execute("PRAGMA journal_mode = WAL")
+            c.executescript(SCHEMA.format(identity="INTEGER PRIMARY KEY"))
+            # Files made by earlier versions can lack these columns.
+            for table, column in (("annotations", "user_id INTEGER REFERENCES users (id)"), ("bills", "policy_area TEXT")):
+                if column.split()[0] not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
+        return
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+    Errors = (sqlite3.Error, psycopg.Error)
+    # Neon sleeps when idle and drops its connections, so check each one before using it.
+    # Its connection pooler does not keep prepared statements, so do not make any.
+    _pool = ConnectionPool(url, min_size=0, max_size=5, max_idle=120, timeout=30, open=True,
+                           check=ConnectionPool.check_connection,
+                           kwargs={"row_factory": dict_row, "prepare_threshold": None})
     with connect() as c:
-        c.execute("PRAGMA journal_mode = WAL")
-        c.executescript(SCHEMA)
-        # Databases made before accounts existed lack this column.
-        if "user_id" not in [r["name"] for r in c.execute("PRAGMA table_info(annotations)")]:
-            c.execute("ALTER TABLE annotations ADD COLUMN user_id INTEGER REFERENCES users (id)")
-        if "policy_area" not in [r["name"] for r in c.execute("PRAGMA table_info(bills)")]:
-            c.execute("ALTER TABLE bills ADD COLUMN policy_area TEXT")
+        c.execute("SELECT pg_advisory_xact_lock(1)")  # during a deploy, two servers can start at once
+        c.execute(SCHEMA.format(identity="INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY"))
         c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
 
 
-def create_user(username, password_hash, party):
-    """Returns the new user's id, or None if the name is taken."""
+def signups_today(address_hash):
     with connect() as c:
-        user_id = c.execute("""INSERT INTO users (username, password_hash, party) VALUES (?, ?, ?)
-                               ON CONFLICT DO NOTHING RETURNING id""", (username, password_hash, party)).fetchone()
-        if user_id is None:
+        return c.execute("SELECT count(*) AS n FROM signups WHERE address_hash = :address AND created_at > :since",
+                         {"address": address_hash, "since": int(time.time()) - DAY}).fetchone()["n"]
+
+
+def create_user(username, password_hash, party, address_hash=None, daily_limit=0):
+    """Returns the new user's id, or None if the name is taken.
+
+    With an address_hash, raises TooManySignups once daily_limit accounts were made from it.
+    """
+    with connect() as c:
+        if address_hash:
+            if _pool:  # one at a time per address, so parallel requests cannot slip past the limit
+                c.execute("SELECT pg_advisory_xact_lock(hashtext(:address))", {"address": address_hash})
+            since = int(time.time()) - DAY
+            c.execute("DELETE FROM signups WHERE created_at <= :since", {"since": since})
+            if c.execute("SELECT count(*) AS n FROM signups WHERE address_hash = :address",
+                         {"address": address_hash}).fetchone()["n"] >= daily_limit:
+                raise TooManySignups
+        row = c.execute("""INSERT INTO users (username, password_hash, party, created_at)
+                           VALUES (:username, :password_hash, :party, :now)
+                           ON CONFLICT DO NOTHING RETURNING id""",
+                        {"username": username, "password_hash": password_hash, "party": party, "now": now()}).fetchone()
+        if row is None:
             return None
+        if address_hash:
+            c.execute("INSERT INTO signups (address_hash, created_at) VALUES (:address, :now)",
+                      {"address": address_hash, "now": int(time.time())})
         # Notes made before accounts existed go to the first person to sign up.
-        if c.execute("SELECT count(*) FROM users").fetchone()[0] == 1:
-            c.execute("UPDATE annotations SET user_id = ? WHERE user_id IS NULL", (user_id["id"],))
-        return user_id["id"]
+        if c.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == 1:
+            c.execute("UPDATE annotations SET user_id = :id WHERE user_id IS NULL", {"id": row["id"]})
+        return row["id"]
+
+
+def delete_user(user_id):
+    """Removes the account and everything tied to it: notes, sessions, votes cast and votes received."""
+    with connect() as c:
+        c.execute("DELETE FROM annotations WHERE user_id = :id", {"id": user_id})
+        c.execute("DELETE FROM users WHERE id = :id", {"id": user_id})  # sessions and votes follow
 
 
 def find_login(username):
     with connect() as c:
-        return c.execute("SELECT id, password_hash FROM users WHERE username = ?", (username,)).fetchone()
+        return c.execute("SELECT id, password_hash FROM users WHERE lower(username) = lower(:username)",
+                         {"username": username}).fetchone()
 
 
 def create_session(token_hash, user_id, days):
     with connect() as c:
-        c.execute("DELETE FROM sessions WHERE expires_at <= unixepoch()")
-        c.execute("INSERT INTO sessions VALUES (?, ?, unixepoch() + ?)", (token_hash, user_id, days * 86400))
+        c.execute("DELETE FROM sessions WHERE expires_at <= :now", {"now": int(time.time())})
+        c.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (:token, :user_id, :expires)",
+                  {"token": token_hash, "user_id": user_id, "expires": int(time.time()) + days * DAY})
 
 
 def delete_session(token_hash):
     with connect() as c:
-        c.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+        c.execute("DELETE FROM sessions WHERE token_hash = :token", {"token": token_hash})
 
 
 def session_user(token_hash):
     with connect() as c:
         return c.execute("""SELECT u.id, u.username, u.party FROM sessions s JOIN users u ON u.id = s.user_id
-                            WHERE s.token_hash = ? AND s.expires_at > unixepoch()""", (token_hash,)).fetchone()
+                            WHERE s.token_hash = :token AND s.expires_at > :now""",
+                         {"token": token_hash, "now": int(time.time())}).fetchone()
 
 
 def _score(c, author_id):
     score = dict.fromkeys(PARTIES.values(), 0)
     for row in c.execute("""SELECT u.party, SUM(v.value) AS total FROM votes v JOIN users u ON u.id = v.voter_id
-                            WHERE v.author_id = ? GROUP BY u.party""", (author_id,)):
+                            WHERE v.author_id = :author GROUP BY u.party""", {"author": author_id}):
         score[PARTIES[row["party"]]] = row["total"]
     return score
 
@@ -159,72 +251,80 @@ def score(author_id):
 
 def vote(annotation_id, voter_id, value):
     """Sets a vote (1, -1, or 0 to withdraw). Returns the author's new score, or None if not allowed."""
+    ids = {"note": annotation_id, "voter": voter_id}
     with connect() as c:
         note = c.execute("""SELECT user_id FROM annotations
-                            WHERE id = ? AND status = 'published' AND user_id != ?""",
-                         (annotation_id, voter_id)).fetchone()
+                            WHERE id = :note AND status = 'published' AND user_id <> :voter""", ids).fetchone()
         if not note:
             return None
         if value:
-            c.execute("""INSERT INTO votes VALUES (?, ?, ?, ?) ON CONFLICT (annotation_id, voter_id)
+            c.execute("""INSERT INTO votes (annotation_id, voter_id, author_id, value)
+                         VALUES (:note, :voter, :author, :value) ON CONFLICT (annotation_id, voter_id)
                          DO UPDATE SET value = excluded.value, author_id = excluded.author_id""",
-                      (annotation_id, voter_id, note["user_id"], value))
+                      {**ids, "author": note["user_id"], "value": value})
         else:
-            c.execute("DELETE FROM votes WHERE annotation_id = ? AND voter_id = ?", (annotation_id, voter_id))
+            c.execute("DELETE FROM votes WHERE annotation_id = :note AND voter_id = :voter", ids)
         return _score(c, note["user_id"])
 
 
 def save_bills(bills):
+    rows = [{"congress": int(b["congress"]), "type": b["type"], "number": int(b["number"]), "title": b["title"],
+             "action": b["action"].get("text"), "action_date": b["action"].get("actionDate"), "now": now()}
+            for b in bills]
+    rows.sort(key=lambda r: (r["congress"], r["type"], r["number"]))  # a fixed order prevents deadlocks
     with connect() as c:
         c.executemany("""
-            INSERT INTO bills (congress, type, number, title, latest_action, latest_action_date)
-            VALUES (:congress, :type, :number, :title, :action, :action_date)
+            INSERT INTO bills (congress, type, number, title, latest_action, latest_action_date, updated_at)
+            VALUES (:congress, :type, :number, :title, :action, :action_date, :now)
             ON CONFLICT (congress, type, number) DO UPDATE SET
                 title = excluded.title, latest_action = excluded.latest_action,
-                latest_action_date = excluded.latest_action_date,
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')""",
-                      [{"congress": b["congress"], "type": b["type"], "number": b["number"], "title": b["title"],
-                        "action": b["action"].get("text"), "action_date": b["action"].get("actionDate")}
-                       for b in bills])
+                latest_action_date = excluded.latest_action_date, updated_at = excluded.updated_at""", rows)
+
+
+def _bill(congress, bill_type, number):
+    return {"congress": int(congress), "type": bill_type, "number": int(number)}
 
 
 def save_policy_area(congress, bill_type, number, policy_area):
     with connect() as c:
-        c.execute("UPDATE bills SET policy_area = ? WHERE congress = ? AND type = ? AND number = ?",
-                  (policy_area, congress, bill_type, number))
+        c.execute("UPDATE bills SET policy_area = :area WHERE congress = :congress AND type = :type AND number = :number",
+                  {**_bill(congress, bill_type, number), "area": policy_area})
 
 
 def policy_areas(congress):
     """{(type, number): official category} for the bills of one Congress where it is known."""
     with connect() as c:
         return {(r["type"], r["number"]): r["policy_area"] for r in c.execute(
-            "SELECT type, number, policy_area FROM bills WHERE congress = ? AND policy_area IS NOT NULL", (congress,))}
+            "SELECT type, number, policy_area FROM bills WHERE congress = :congress AND policy_area IS NOT NULL",
+            {"congress": int(congress)})}
 
 
 def _bill_id(c, congress, bill_type, number):
-    return c.execute("SELECT id FROM bills WHERE congress = ? AND type = ? AND number = ?",
-                     (congress, bill_type, number)).fetchone()["id"]
+    return c.execute("SELECT id FROM bills WHERE congress = :congress AND type = :type AND number = :number",
+                     _bill(congress, bill_type, number)).fetchone()["id"]
 
 
 def save_versions(congress, bill_type, number, versions):
     with connect() as c:
         bill_id = _bill_id(c, congress, bill_type, number)
         c.executemany("""
-            INSERT INTO bill_versions (id, bill_id, name, date, source_url) VALUES (?, ?, ?, ?, ?)
+            INSERT INTO bill_versions (id, bill_id, name, date, source_url)
+            VALUES (:id, :bill_id, :name, :date, :url)
             ON CONFLICT (id) DO UPDATE SET bill_id = excluded.bill_id,
                 name = excluded.name, date = excluded.date, source_url = excluded.source_url""",
-                      [(v["id"], bill_id, v["name"], v["date"], v["url"]) for v in versions])
+                      [{"id": v["id"], "bill_id": bill_id, "name": v["name"], "date": v["date"], "url": v["url"]}
+                       for v in versions])
 
 
 def get_text(version_id):
     with connect() as c:
-        row = c.execute("SELECT text FROM bill_versions WHERE id = ?", (version_id,)).fetchone()
+        row = c.execute("SELECT text FROM bill_versions WHERE id = :id", {"id": version_id}).fetchone()
         return row and row["text"]
 
 
 def save_text(version_id, text):
     with connect() as c:
-        c.execute("UPDATE bill_versions SET text = ? WHERE id = ?", (text, version_id))
+        c.execute("UPDATE bill_versions SET text = :text WHERE id = :id", {"text": text, "id": version_id})
 
 
 _ANNOTATIONS = """
@@ -246,40 +346,48 @@ def _annotation(r):
 
 def own_annotations(user_id):
     with connect() as c:
-        return [_annotation(r) for r in c.execute(_ANNOTATIONS + "WHERE a.user_id = ? ORDER BY a.created_at", (user_id,))]
+        return [_annotation(r) for r in c.execute(_ANNOTATIONS + "WHERE a.user_id = :id ORDER BY a.created_at",
+                                                  {"id": user_id})]
 
 
 def public_annotations(version_id, viewer_id):
     """Other people's published notes. Of the author, only the trust score may leave this function."""
+    viewer = {"viewer": viewer_id or 0}  # no user has id 0
     with connect() as c:
-        rows = c.execute(_ANNOTATIONS + """WHERE a.version_id = ? AND a.status = 'published' AND a.user_id IS NOT ?
-                                           ORDER BY a.start_offset""", (version_id, viewer_id)).fetchall()
+        rows = c.execute(_ANNOTATIONS + """WHERE a.version_id = :version AND a.status = 'published'
+                                           AND a.user_id <> :viewer ORDER BY a.start_offset""",
+                         {**viewer, "version": version_id}).fetchall()
         scores = {author: _score(c, author) for author in {r["user_id"] for r in rows}}
-        votes = dict(c.execute("SELECT annotation_id, value FROM votes WHERE voter_id = ?", (viewer_id,)).fetchall())
+        votes = {r["annotation_id"]: r["value"] for r in c.execute(
+            "SELECT annotation_id, value FROM votes WHERE voter_id = :viewer", viewer)}
         return [{**_annotation(r), "score": scores[r["user_id"]], "myVote": votes.get(r["id"], 0)} for r in rows]
 
 
 def save_annotation(a, user_id):
     """Creates the annotation, or updates its color, note and status. False if it is someone else's."""
-    doc = a["doc"]
+    bill = _bill(a["doc"]["congress"], a["doc"]["type"], a["doc"]["number"])
     with connect() as c:
         # Notes imported from a browser can refer to a bill the server has not seen yet.
-        c.execute("INSERT INTO bills (congress, type, number, title) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                  (doc["congress"], doc["type"], doc["number"], doc["title"]))
-        c.execute("INSERT INTO bill_versions (id, bill_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                  (a["version"], _bill_id(c, doc["congress"], doc["type"], doc["number"])))
+        c.execute("""INSERT INTO bills (congress, type, number, title, updated_at)
+                     VALUES (:congress, :type, :number, :title, :now) ON CONFLICT DO NOTHING""",
+                  {**bill, "title": a["doc"]["title"], "now": now()})
+        c.execute("INSERT INTO bill_versions (id, bill_id) VALUES (:id, :bill_id) ON CONFLICT DO NOTHING",
+                  {"id": a["version"], "bill_id": _bill_id(c, bill["congress"], bill["type"], bill["number"])})
         return c.execute("""
-            INSERT INTO annotations (id, user_id, status, version_id, start_offset, end_offset, quote, color, note, created_at)
-            VALUES (:id, :user_id, :status, :version, :start, :end, :quote, :color, :note, :createdAt)
+            INSERT INTO annotations (id, user_id, status, version_id, start_offset, end_offset, quote, color, note,
+                                     created_at, updated_at)
+            VALUES (:id, :user_id, :status, :version, :start, :end, :quote, :color, :note, :created, :now)
             ON CONFLICT (id) DO UPDATE SET color = excluded.color, note = excluded.note,
                 status = CASE annotations.status WHEN 'hidden' THEN 'hidden' ELSE excluded.status END,
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                updated_at = excluded.updated_at
             WHERE annotations.user_id = excluded.user_id""",
                          {"user_id": user_id, "status": "published" if a.get("status") == "published" else "draft",
-                          **{k: a[k] for k in ("id", "version", "start", "end", "quote", "color", "note", "createdAt")}}
+                          "created": a["createdAt"], "now": now(),
+                          **{k: a[k] for k in ("id", "version", "start", "end", "quote", "color", "note")}}
                          ).rowcount > 0
 
 
 def delete_annotation(annotation_id, user_id):
     with connect() as c:
-        c.execute("DELETE FROM annotations WHERE id = ? AND user_id = ?", (annotation_id, user_id))
+        c.execute("DELETE FROM annotations WHERE id = :id AND user_id = :user_id",
+                  {"id": annotation_id, "user_id": user_id})

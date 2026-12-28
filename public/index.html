@@ -87,13 +87,27 @@
         <label class="purple"><input type="radio" name="party" value="moderate"> Moderate (purple)</label>
         <label class="red"><input type="radio" name="party" value="conservative"> Conservative (red)</label>
         <p>Your username and choice are never shown to other people. Your votes count toward your colour's total.
-          The choice can't be changed later, and a forgotten password can't be reset yet.</p>
+          The choice can't be changed later, and a forgotten password can't be reset yet.
+          You can delete your account at any time.</p>
       </fieldset>
-      <p id="login-error" role="alert"></p>
+      <p id="login-error" class="error" role="alert"></p>
       <div class="actions">
         <button type="submit" class="primary">Log in</button>
         <button type="button" id="login-switch">Create an account</button>
         <button type="button" id="login-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="delete-account" aria-labelledby="delete-title">
+    <form>
+      <h2 id="delete-title">Delete your account?</h2>
+      <p>This permanently deletes your username, party, notes, trust score and every vote you cast. It can't be undone.</p>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <p id="delete-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="danger">Delete account</button>
+        <button type="button" id="delete-cancel">Cancel</button>
       </div>
     </form>
   </dialog>

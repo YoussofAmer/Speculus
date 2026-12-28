@@ -355,8 +355,25 @@ function accountChanged() {
 function renderAccount() {
   const button = el("button", { type: "button", textContent: me ? "Log out" : "Log in or sign up" });
   button.addEventListener("click", me ? logOut : openLogin);
-  $("account").replaceChildren(...(me ? [el("strong", { textContent: me.username }), button, scoreView(me.score)] : [button]));
+  if (!me) return $("account").replaceChildren(button);
+  const remove = el("button", { type: "button", textContent: "Delete account" });
+  remove.addEventListener("click", () => { $("delete-error").textContent = ""; $("delete-account").showModal(); });
+  $("account").replaceChildren(el("strong", { textContent: me.username }), button, remove, scoreView(me.score));
 }
+
+$("delete-cancel").addEventListener("click", () => $("delete-account").close());
+$("delete-account").querySelector("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const submit = $("delete-account").querySelector(".danger");
+  submit.disabled = true;
+  try {
+    await postJson("/api/delete-account", Object.fromEntries(new FormData(e.target)));
+    accountChanged();
+  } catch (error) {
+    $("delete-error").textContent = error.message;
+    submit.disabled = false;
+  }
+});
 
 async function logOut() {
   if (!(await store.settle()) && !confirm("Some changes are not saved and will be lost. Log out anyway?")) return;

@@ -1,19 +1,25 @@
-"""Serves public/, proxies the Congress.gov API and stores annotations. Python standard library only.
+"""Serves public/, proxies the Congress.gov API and stores annotations.
+
+Needs only the Python standard library, plus psycopg when DATABASE_URL is set.
 
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
 GET /api/me                                         -> the logged-in user, or null
-POST /api/signup, /api/login, /api/logout
+POST /api/signup, /api/login, /api/logout, /api/delete-account
 GET /api/annotations                                -> your own annotations
 GET /api/annotations?version=BILLS-119hr1enr        -> other people's public ones, without their names
 PUT, DELETE /api/annotations/<id>                   -> save or delete one of yours
 PUT /api/votes/<annotation id>                      -> vote 1, -1 or 0 on a public one
 """
+import hashlib
+import hmac
 import html
+import ipaddress
 import json
 import os
 import re
-import sqlite3
+import secrets
+import sys
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +39,13 @@ PAGE_SIZE = 50
 CACHE_SECONDS = 600
 CACHE_ENTRIES = 200
 MAX_BODY = 10_000_000
+SIGNUPS_PER_DAY = 5  # per network address, when public
+_random_salt = secrets.token_hex()
+
+
+def is_public():
+    """PUBLIC=1 accepts outside visitors, sends cookies over HTTPS only and limits sign-ups."""
+    return os.environ.get("PUBLIC") == "1"
 
 
 def load_env():
@@ -143,7 +156,7 @@ def download_text(version):
             continue
         match = re.search(r"<pre[^>]*>(.*)</pre>", page, re.S | re.I)
         if match:
-            text = html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", match[1])).replace("\r\n", "\n")
+            text = html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", match[1])).replace("\r\n", "\n").replace("\0", " ")
             return re.sub(r"\n(?:[ \t]*\n){3,}", "\n\n\n", text).strip("\n")
     raise ApiError(502, "The text of this document could not be downloaded. Try again shortly.")
 
@@ -217,6 +230,7 @@ def check_account(data, signup):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    timeout = 60  # drop connections that stall
     def do_GET(self):
         url = urlsplit(self.path)
         if not url.path.startswith("/api/"):
@@ -234,7 +248,7 @@ class Handler(SimpleHTTPRequestHandler):
             status, data = 200, action(url)
         except ApiError as error:
             status, data = error.status, {"error": str(error)}
-        except sqlite3.Error as error:
+        except db.Errors as error:
             self.log_error("Database error: %s", error)
             status, data = 500, {"error": "The database could not be used. See the server's output."}
         self.send_json(status, data)
@@ -247,6 +261,8 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/annotations":
             user = self.user()
             if "version" in query:
+                if not re.fullmatch(r"[\w-]{1,80}", query["version"]):
+                    raise ApiError(400, "Invalid version.")
                 return db.public_annotations(query["version"], user and user["id"])
             return db.own_annotations(self.require_user()["id"])
         if url.path == "/api/me":
@@ -287,28 +303,75 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/logout":
             if self.token():
                 db.delete_session(auth.token_hash(self.token()))
-            self.new_cookie = "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+            self.set_cookie("", 0)
             return {"ok": True}
+        if path == "/api/delete-account":
+            return self.delete_account()
         if path not in ("/api/signup", "/api/login"):
             raise ApiError(404, "Not found.")
         data = self.read_json()
         username, password = check_account(data, signup=path == "/api/signup")
         if path == "/api/signup":
-            user_id = db.create_user(username, auth.hash_password(password), data["party"])
+            user_id = self.create_user(username, password, data["party"])
             if user_id is None:
                 raise ApiError(409, "That username is taken.")
         else:
-            if auth.too_many_failures(username):
-                raise ApiError(429, "Too many failed attempts. Try again in 15 minutes.")
-            found = db.find_login(username)
-            if not auth.check_password(password, found and found["password_hash"]) or not found:
-                auth.record_failure(username)
-                raise ApiError(403, "Wrong username or password.")
-            auth.clear_failures(username)
-            user_id = found["id"]
+            user_id = self.check_login(username, password)
         token = auth.new_token()
         db.create_session(auth.token_hash(token), user_id, auth.SESSION_DAYS)
-        self.new_cookie = f"session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.SESSION_DAYS * 86400}"
+        self.set_cookie(token, auth.SESSION_DAYS * 86400)
+        return {"ok": True}
+
+    def set_cookie(self, token, seconds):
+        secure = "; Secure" if is_public() else ""
+        self.new_cookie = f"session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}"
+
+    def check_login(self, username, password):
+        """Returns the user's id, and raises ApiError if the password is wrong."""
+        if auth.too_many_failures(username):
+            raise ApiError(429, "Too many failed attempts. Try again in 15 minutes.")
+        found = db.find_login(username)
+        if not auth.check_password(password, found and found["password_hash"]) or not found:
+            auth.record_failure(username)
+            raise ApiError(403, "Wrong username or password.")
+        auth.clear_failures(username)
+        return found["id"]
+
+    def create_user(self, username, password, party):
+        address = self.address_hash() if is_public() else None
+        try:
+            if address and db.signups_today(address) >= SIGNUPS_PER_DAY:  # before the slow password hash
+                raise db.TooManySignups
+            return db.create_user(username, auth.hash_password(password), party, address, SIGNUPS_PER_DAY)
+        except db.TooManySignups:
+            raise ApiError(429, "Too many accounts were created from your network today. Try again tomorrow.")
+
+    def address_hash(self):
+        # Render sits behind Cloudflare, which sets this header itself. Visitors can put
+        # anything in X-Forwarded-For, so do not use that.
+        address = self.headers.get("CF-Connecting-IP", "")
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            self.log_error("No usable CF-Connecting-IP header; the sign-up limit is shared by everyone")
+            ip = ipaddress.ip_address(self.client_address[0])
+        if ip.version == 6:  # one household usually has a whole /64
+            ip = ipaddress.ip_network(f"{ip}/64", strict=False).network_address
+        salt = os.environ.get("ADDRESS_SALT") or _random_salt
+        return hmac.new(salt.encode(), str(ip).encode(), hashlib.sha256).hexdigest()
+
+    def delete_account(self):
+        user = self.require_user()
+        data = self.read_json()
+        password = data.get("password") if isinstance(data, dict) else None
+        if not isinstance(password, str) or len(password) > 200:
+            raise ApiError(400, "Enter your password.")
+        try:
+            self.check_login(user["username"], password)
+        except ApiError as error:
+            raise ApiError(error.status, "Wrong password." if error.status == 403 else str(error))
+        db.delete_user(user["id"])
+        self.set_cookie("", 0)
         return {"ok": True}
 
     def token(self):
@@ -329,8 +392,12 @@ class Handler(SimpleHTTPRequestHandler):
         if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAX_BODY:
             raise ApiError(413, "The request is too large or has no length.")
         try:
-            return json.loads(self.rfile.read(int(length)))
-        except ValueError:
+            data = json.loads(self.rfile.read(int(length)))
+            # Databases cannot store these: half of an emoji, or a NUL character.
+            if "\\u0000" in json.dumps(data, ensure_ascii=False).encode().decode():
+                raise ValueError
+            return data
+        except (ValueError, RecursionError):
             raise ApiError(400, "The request is not valid JSON.")
 
     def send_json(self, status, data):
@@ -350,9 +417,11 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     load_env()
+    if is_public() and not os.environ.get("DATABASE_URL"):
+        sys.exit("PUBLIC=1 needs DATABASE_URL. Hosts like Render erase local files, so accounts and notes would be lost.")
     db.init()
     port = int(os.environ.get("PORT", 8000))
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(ROOT / "public")))
+    server = ThreadingHTTPServer(("0.0.0.0" if is_public() else "127.0.0.1", port), partial(Handler, directory=str(ROOT / "public")))
     print(f"Congress reader: http://localhost:{port}", flush=True)
     try:
         server.serve_forever()
