@@ -35,7 +35,7 @@
       <input id="filter" type="search" placeholder="Filter loaded documents" aria-label="Filter loaded documents">
     </header>
     <div class="scroll">
-      <ul id="bills"></ul>
+      <div id="bills"></div>
       <p id="list-status" class="status" role="status"></p>
       <button id="more" type="button" hidden>Load more</button>
     </div>
@@ -58,6 +58,7 @@
 
   <aside class="notes" aria-label="Annotations">
     <header>
+      <div id="account"></div>
       <h2>Annotations</h2>
       <div class="scope" role="group" aria-label="Show annotations from">
         <button type="button" data-scope="document" aria-pressed="true">This document</button>
@@ -74,5 +75,27 @@
     <button type="button" data-color="red">Red <kbd>R</kbd></button>
     <button type="button" data-color="blue">Blue <kbd>B</kbd></button>
   </div>
+
+  <dialog id="login" aria-labelledby="login-title">
+    <form>
+      <h2 id="login-title">Log in</h2>
+      <label>Username <input name="username" autocomplete="username" required maxlength="30" autocapitalize="none" spellcheck="false"></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <fieldset id="party" hidden disabled>
+        <legend>Which do you associate with?</legend>
+        <label class="blue"><input type="radio" name="party" value="left" required> Left (blue)</label>
+        <label class="purple"><input type="radio" name="party" value="moderate"> Moderate (purple)</label>
+        <label class="red"><input type="radio" name="party" value="conservative"> Conservative (red)</label>
+        <p>Your username and choice are never shown to other people. Your votes count toward your colour's total.
+          The choice can't be changed later, and a forgotten password can't be reset yet.</p>
+      </fieldset>
+      <p id="login-error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="primary">Log in</button>
+        <button type="button" id="login-switch">Create an account</button>
+        <button type="button" id="login-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

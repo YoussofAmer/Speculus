@@ -1,4 +1,4 @@
-/* Neutral greys everywhere; red and blue are reserved for the user's marks. */
+/* Neutral greys everywhere; red, blue and purple are reserved for marks and party scores. */
 :root {
   color-scheme: light dark;
   --page: light-dark(#e9eae8, #17191a);
@@ -11,6 +11,7 @@
   --red-wash: light-dark(#ffd3d1, #6b2427);
   --blue: light-dark(#1d55b5, #8fb8ff);
   --blue-wash: light-dark(#cfe0ff, #213f78);
+  --purple: light-dark(#7432a8, #cfa4f5);
   font: 15px/1.45 "Source Sans 3", "Noto Sans", "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -49,7 +50,17 @@ select, input, textarea, .status button, #more {
 /* Document list */
 .filters { display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px; margin-bottom: 8px; }
 .filters select, #filter { width: 100%; min-width: 0; }
-#bills { list-style: none; }
+#bills ul { list-style: none; }
+#bills summary { display: flex; align-items: baseline; gap: 8px; padding: 8px 16px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
+#bills summary::-webkit-details-marker { display: none; }
+#bills summary::before { content: "▸"; color: var(--muted); }
+#bills details[open] > summary::before { content: "▾"; }
+#bills summary:focus-visible { outline-offset: -2px; }
+#bills .main > summary { position: sticky; top: 0; background: var(--page); }
+#bills .sub > summary { padding-left: 24px; }
+#bills h3, #bills h4 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
+#bills h4 { font-size: 14px; color: var(--muted); }
+#bills .count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 #bills button {
   display: grid;
   gap: 2px;
@@ -131,6 +142,28 @@ article.active { background: var(--paper); }
 textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; field-sizing: content; }
 .actions { display: flex; gap: 14px; font-size: 13px; }
 .actions button:hover, .scope button:hover { color: var(--ink); }
+
+.actions button[aria-pressed="true"] { color: var(--ink); font-weight: 650; }
+.note { margin: 8px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Accounts and trust scores */
+#account { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
+#account button { padding: 0; background: none; border: 0; text-decoration: underline; }
+.score { display: inline-flex; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.score b { font-weight: 650; }
+.score .blue, #party .blue { color: var(--blue); }
+.score .purple, #party .purple { color: var(--purple); }
+.score .red, #party .red { color: var(--red); }
+dialog { width: min(380px, calc(100vw - 32px)); padding: 20px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog label { display: block; margin-bottom: 10px; }
+dialog label input:not([type="radio"]) { display: block; width: 100%; margin-top: 2px; }
+fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; }
+#party label { margin-bottom: 4px; }
+#party p { color: var(--muted); font-size: 13px; }
+#login-error { color: var(--red); }
+#login-error:not(:empty) { margin-bottom: 10px; }
+.actions .primary { color: var(--ink); font-weight: 650; }
 
 /* Narrow screens: one panel at a time */
 @media (max-width: 960px) {

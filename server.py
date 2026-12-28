@@ -2,8 +2,12 @@
 
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
-GET /api/annotations                                -> every annotation
-PUT, DELETE /api/annotations/<id>                   -> save or delete one
+GET /api/me                                         -> the logged-in user, or null
+POST /api/signup, /api/login, /api/logout
+GET /api/annotations                                -> your own annotations
+GET /api/annotations?version=BILLS-119hr1enr        -> other people's public ones, without their names
+PUT, DELETE /api/annotations/<id>                   -> save or delete one of yours
+PUT /api/votes/<annotation id>                      -> vote 1, -1 or 0 on a public one
 """
 import html
 import json
@@ -18,6 +22,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+import auth
+import categories
 import db
 
 ROOT = Path(__file__).resolve().parent
@@ -94,10 +100,15 @@ def list_bills(query):
         "action": bill.get("latestAction") or {},
     } for bill in data.get("bills", [])]
     db.save_bills(bills)
+    official = db.policy_areas(congress)
+    for bill in bills:
+        bill["category"] = categories.categorize(bill["title"], bill["action"].get("text") or "",
+                                                 official.get((bill["type"], int(bill["number"]))))
     return {
         "total": data.get("pagination", {}).get("count", 0),
         "nextOffset": int(offset) + PAGE_SIZE,
         "bills": bills,
+        "categories": categories.order(),
     }
 
 
@@ -143,6 +154,8 @@ def get_document(congress, bill_type, number, wanted):
     versions = text_versions(congress_api(f"{path}/text"))
     db.save_bills([{"congress": congress, "type": bill_type, "number": number,
                     "title": bill.get("title", "Untitled"), "action": bill.get("latestAction") or {}}])
+    if bill.get("policyArea"):
+        db.save_policy_area(congress, bill_type, number, bill["policyArea"].get("name"))
     db.save_versions(congress, bill_type, number, versions)
     current = next((v for v in versions if v["id"] == wanted), None) if wanted else \
         (versions[0] if versions else None)
@@ -177,7 +190,30 @@ def check_annotation(a, annotation_id):
             and a.get("color") in ("red", "blue")
             and text(a.get("createdAt"), r"\d{4}-\d\d-\d\dT[\d:.]+Z")):
         raise ApiError(400, "Invalid annotation.")
+    # Take the quote from the document itself, so nobody can publish words a bill does not contain.
+    source = db.get_text(a["version"])
+    if source is not None:
+        units = source.encode("utf-16-le")
+        if a["end"] * 2 > len(units):
+            raise ApiError(400, "The highlight is outside the document.")
+        a["quote"] = units[a["start"] * 2:a["end"] * 2].decode("utf-16-le", "replace")
+    elif a.get("status") == "published":
+        raise ApiError(400, "Open the document before making this note public.")
     return a
+
+
+def check_account(data, signup):
+    username, password = (data.get(k) if isinstance(data, dict) else None for k in ("username", "password"))
+    if not isinstance(username, str) or not isinstance(password, str) or len(password) > 200:
+        raise ApiError(400, "Enter a username and password.")
+    if signup:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{3,30}", username):
+            raise ApiError(400, "Usernames need 3 to 30 letters, numbers, hyphens or underscores.")
+        if len(password) < 8:
+            raise ApiError(400, "Passwords need at least 8 characters.")
+        if not isinstance(data.get("party"), str) or data["party"] not in db.PARTIES:
+            raise ApiError(400, "Choose the party you associate with.")
+    return username, password
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -190,9 +226,10 @@ class Handler(SimpleHTTPRequestHandler):
     def do_PUT(self):
         self.answer(self.api_write, urlsplit(self.path))
 
-    do_DELETE = do_PUT
+    do_DELETE = do_POST = do_PUT
 
     def answer(self, action, url):
+        self.new_cookie = None
         try:
             status, data = 200, action(url)
         except ApiError as error:
@@ -208,7 +245,14 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/bills":
             return list_bills(query)
         if url.path == "/api/annotations":
-            return db.list_annotations()
+            user = self.user()
+            if "version" in query:
+                return db.public_annotations(query["version"], user and user["id"])
+            return db.own_annotations(self.require_user()["id"])
+        if url.path == "/api/me":
+            user = self.user()
+            return {"user": user and {"username": user["username"], "party": user["party"],
+                                      "score": db.score(user["id"])}}
         if match and match[2] in BILL_TYPES:
             return get_document(*match.groups(), query.get("version"))
         raise ApiError(404, "Not found.")
@@ -218,14 +262,67 @@ class Handler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlsplit(origin).netloc != self.headers.get("Host"):
             raise ApiError(403, "Requests from other sites are not allowed.")
-        match = re.fullmatch(r"/api/annotations/([\w-]{1,64})", url.path)
-        if not match:
+        if self.command == "POST":
+            return self.api_account(url.path)
+        match = re.fullmatch(r"/api/(annotations|votes)/([\w-]{1,64})", url.path)
+        if not match or (match[1] == "votes" and self.command != "PUT"):
             raise ApiError(404, "Not found.")
+        user_id = self.require_user()["id"]
+        if match[1] == "votes":
+            data = self.read_json()
+            value = data.get("value") if isinstance(data, dict) else None
+            if type(value) is not int or value not in (-1, 0, 1):
+                raise ApiError(400, "Invalid vote.")
+            score = db.vote(match[2], user_id, value)
+            if score is None:
+                raise ApiError(403, "You can only vote on other people's public notes.")
+            return {"score": score, "myVote": value}
         if self.command == "DELETE":
-            db.delete_annotation(match[1])
-        else:
-            db.save_annotation(check_annotation(self.read_json(), match[1]))
+            db.delete_annotation(match[2], user_id)
+        elif not db.save_annotation(check_annotation(self.read_json(), match[2]), user_id):
+            raise ApiError(403, "This annotation belongs to someone else.")
         return {"ok": True}
+
+    def api_account(self, path):
+        if path == "/api/logout":
+            if self.token():
+                db.delete_session(auth.token_hash(self.token()))
+            self.new_cookie = "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+            return {"ok": True}
+        if path not in ("/api/signup", "/api/login"):
+            raise ApiError(404, "Not found.")
+        data = self.read_json()
+        username, password = check_account(data, signup=path == "/api/signup")
+        if path == "/api/signup":
+            user_id = db.create_user(username, auth.hash_password(password), data["party"])
+            if user_id is None:
+                raise ApiError(409, "That username is taken.")
+        else:
+            if auth.too_many_failures(username):
+                raise ApiError(429, "Too many failed attempts. Try again in 15 minutes.")
+            found = db.find_login(username)
+            if not auth.check_password(password, found and found["password_hash"]) or not found:
+                auth.record_failure(username)
+                raise ApiError(403, "Wrong username or password.")
+            auth.clear_failures(username)
+            user_id = found["id"]
+        token = auth.new_token()
+        db.create_session(auth.token_hash(token), user_id, auth.SESSION_DAYS)
+        self.new_cookie = f"session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={auth.SESSION_DAYS * 86400}"
+        return {"ok": True}
+
+    def token(self):
+        match = re.search(r"(?:^|;\s*)session=([\w-]+)", self.headers.get("Cookie", ""))
+        return match and match[1]
+
+    def user(self):
+        return db.session_user(auth.token_hash(self.token())) if self.token() else None
+
+    def require_user(self):
+        user = self.user()
+        if not user:
+            raise ApiError(401, "Log in to do that.")
+        return user
 
     def read_json(self):
         length = self.headers.get("Content-Length", "")
@@ -241,6 +338,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.new_cookie:
+            self.send_header("Set-Cookie", self.new_cookie)
         self.end_headers()
         self.wfile.write(body)
 

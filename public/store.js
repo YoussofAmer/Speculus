@@ -2,7 +2,10 @@
 // a copy in memory so the page can read them instantly, and saves changes behind it.
 //
 // Annotation: { id, doc: {congress, type, number, title}, version,
-//               start, end, quote, color: "red" | "blue", note, createdAt }
+//               start, end, quote, color: "red" | "blue", note,
+//               status: "draft" | "published" | "hidden", createdAt }
+// Other people's public annotations also have score: {blue, purple, red} and myVote,
+// and never say who wrote them.
 // start/end are character offsets into that version's text.
 const URL_BASE = "/api/annotations";
 const OLD_KEY = "congress-reader:annotations"; // where notes lived before the database
@@ -10,7 +13,8 @@ const IMPORTED_KEY = "congress-reader:imported";
 const SAVE_DELAY = 400;
 const RETRY_DELAY = 5000;
 
-let items = [];
+let items = []; // the logged-in user's own
+let others = []; // public ones for the open document
 let revision = 0; // changes whenever items or their saved state may have changed
 const unsaved = new Set(); // ids to send; an id missing from items means "delete it"
 let sending = null;
@@ -22,7 +26,8 @@ async function request(url, options) {
   const response = await fetch(url, options);
   if (response.ok) return response.json();
   const error = new Error((await response.json().catch(() => ({}))).error ?? "Something went wrong.");
-  error.rejected = response.status >= 400 && response.status < 500; // retrying will not help
+  error.loggedOut = response.status === 401;
+  error.rejected = response.status >= 400 && response.status < 500 && !error.loggedOut; // retrying will not help
   throw error;
 }
 
@@ -70,7 +75,9 @@ async function flush() {
       alert(`An annotation could not be saved: ${error.message}`);
     } else if (!failing) {
       failing = true;
-      alert("Your annotations are not being saved. Check that server.py is running and keep this page open; it will keep trying.");
+      alert(error.loggedOut
+        ? "You have been logged out, so your changes are not being saved. Keep this page open and log in again in another tab."
+        : "Your annotations are not being saved. Check that server.py is running and keep this page open; it will keep trying.");
     }
   }
 }
@@ -112,18 +119,41 @@ async function importOld() {
   if (rejected) alert(`${rejected} older annotation(s) could not be imported. They are still in this browser's storage.`);
 }
 
-/** Call once, before anything else. */
+/** Call once after login, before anything else. */
 export async function init() {
   await refresh();
   await importOld();
 }
 
+/** Sends anything waiting. Returns false if some changes could not be saved. */
+export async function settle() {
+  for (let i = 0; i < 50 && (unsaved.size || sending) && !failing; i++) {
+    if (sending) await new Promise((resolve) => setTimeout(resolve, 100));
+    else await flush();
+  }
+  return !unsaved.size && !sending;
+}
+
+export async function loadPublic(version) {
+  const loaded = version ? await request(`${URL_BASE}?${new URLSearchParams({ version })}`) : [];
+  return () => { others = loaded; }; // the caller applies it if the document is still open
+}
+
+export async function vote(id, value) {
+  const target = others.find((a) => a.id === id);
+  await request(`/api/votes/${encodeURIComponent(id)}`,
+    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) });
+  // The same author can have several notes here, so read all the scores again.
+  if (target) (await loadPublic(target.version))();
+}
+
+const byPosition = (list, version) => list.filter((a) => a.version === version).sort((a, b) => a.start - b.start);
 export const all = () => items;
-export const forVersion = (version) =>
-  items.filter((a) => a.version === version).sort((a, b) => a.start - b.start);
+export const forVersion = (version) => byPosition(items, version);
+export const publicFor = (version) => byPosition(others, version);
 
 export function add(data) {
-  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", createdAt: new Date().toISOString(), ...data };
+  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", status: "draft", createdAt: new Date().toISOString(), ...data };
   items.push(annotation);
   changed(annotation.id);
   return annotation;
@@ -141,7 +171,7 @@ export function remove(id) {
 
 // Keep other open tabs in step.
 export function onExternalChange(callback) {
-  tabs.addEventListener("message", () => refresh().then(callback, () => {}));
+  tabs.addEventListener("message", (event) => event.data === "changed" && refresh().then(callback, () => {}));
 }
 
 // Send whatever is waiting when the page closes, and warn first if saving is failing.

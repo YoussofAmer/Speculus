@@ -8,7 +8,8 @@ const TYPE_LABELS = {
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
 
-const state = { bills: [], nextOffset: 0, total: 0, doc: null, openKey: null, scope: "document", activeId: null };
+const state = { bills: [], categories: [], closed: new Set(), nextOffset: 0, total: 0, doc: null, openKey: null, scope: "document", activeId: null };
+let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
 let docRequest = 0;
 
@@ -25,10 +26,10 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-async function getJson(url) {
+async function getJson(url, options) {
   let response, data;
   try {
-    response = await fetch(url);
+    response = await fetch(url, options);
     data = await response.json();
   } catch {
     throw new Error("The local server did not respond. Check that server.py is running.");
@@ -56,6 +57,7 @@ async function loadBills({ reset = false } = {}) {
     state.bills.push(...data.bills.filter((b) => !seen.has(docKey(b))));
     state.nextOffset = data.nextOffset;
     state.total = data.total;
+    state.categories = data.categories;
     $("more").textContent = "Load more";
     renderBills();
   } catch (error) {
@@ -70,8 +72,38 @@ function renderBills() {
   const query = $("filter").value.trim().toLowerCase();
   const squash = (s) => s.toLowerCase().replace(/[\s.]/g, "");
   const shown = state.bills.filter((b) =>
-    !query || b.title.toLowerCase().includes(query) || squash(label(b)).includes(squash(query)));
-  $("bills").replaceChildren(...shown.map((bill) => {
+    !query || b.title.toLowerCase().includes(query) || squash(label(b)).includes(squash(query))
+      || b.category.some((name) => name.toLowerCase().includes(query)));
+  const groups = new Map(); // main category -> subcategory -> bills
+  for (const [main, sub] of state.categories) {
+    const bills = shown.filter((b) => b.category[0] === main && b.category[1] === sub);
+    if (!bills.length) continue;
+    if (!groups.has(main)) groups.set(main, new Map());
+    groups.get(main).set(sub, bills);
+  }
+  $("bills").replaceChildren(...[...groups].map(([main, subs]) =>
+    section("main", main, [...subs.values()].flat().length, !!query,
+      ...[...subs].map(([sub, bills]) => section("sub", sub, bills.length, !!query, billList(bills))))));
+  markOpenBill();
+  $("list-status").textContent = !state.bills.length ? "No documents found."
+    : !shown.length ? "No loaded documents match. Load more or change the filter."
+    : `${shown.length.toLocaleString()} shown of ${state.total.toLocaleString()}. Load more to fill the categories.`;
+  $("more").hidden = state.nextOffset >= state.total;
+}
+
+/** A collapsible heading. It stays closed between renders, except while filtering. */
+function section(level, name, count, filtering, ...children) {
+  const heading = el(level === "main" ? "h3" : "h4", { textContent: name });
+  const summary = el("summary", {}, heading, el("span", { className: "count", textContent: count }));
+  const details = el("details", { className: level, open: filtering || !state.closed.has(name) }, summary, ...children);
+  summary.addEventListener("click", () => { // runs before the section opens or closes
+    if (!filtering) state.closed[details.open ? "add" : "delete"](name);
+  });
+  return details;
+}
+
+function billList(bills) {
+  return el("ul", {}, ...bills.map((bill) => {
     const button = el("button", { type: "button" },
       el("span", { className: "bill-label", textContent: label(bill) }),
       el("span", { className: "bill-title", textContent: bill.title }),
@@ -80,11 +112,6 @@ function renderBills() {
     button.addEventListener("click", () => openDocument(bill));
     return el("li", {}, button);
   }));
-  markOpenBill();
-  $("list-status").textContent = !state.bills.length ? "No documents found."
-    : !shown.length ? "No loaded documents match. Load more or change the filter."
-    : `${shown.length.toLocaleString()} shown of ${state.total.toLocaleString()}`;
-  $("more").hidden = state.nextOffset >= state.total;
 }
 
 function markOpenBill() {
@@ -113,10 +140,23 @@ async function openDocument(bill, version, focusId) {
     try { localStorage.setItem(LAST_KEY, JSON.stringify({ congress: doc.congress, type: doc.type, number: doc.number, version: doc.version })); } catch {}
     showDocument();
     if (focusId) revealHighlight(focusId);
+    loadPublicNotes(request);
   } catch (error) {
     if (request !== docRequest) return;
     $("doc-status").replaceChildren(error.message + " ",
       el("button", { type: "button", textContent: "Try again", onclick: () => openDocument(bill, version, focusId) }));
+  }
+}
+
+async function loadPublicNotes(request) {
+  try {
+    const apply = await store.loadPublic(state.doc.version);
+    if (request !== docRequest) return;
+    apply();
+    renderHighlights();
+    renderAnnotations();
+  } catch {
+    if (request === docRequest) $("notes-status").textContent = "Public notes could not be loaded. Open the document again to retry.";
   }
 }
 
@@ -138,7 +178,8 @@ function showDocument() {
 
 function renderHighlights() {
   if (!state.doc?.text) return;
-  render($("doc-text"), state.doc.text, store.forVersion(state.doc.version));
+  render($("doc-text"), state.doc.text,
+    [...store.forVersion(state.doc.version), ...store.publicFor(state.doc.version)]);
   markActive();
 }
 
@@ -171,6 +212,7 @@ function placeToolbar() {
 function highlightSelection(color) {
   const found = state.doc?.text ? selectionOffsets($("doc-text")) : null;
   if (!found) return;
+  if (!me) return openLogin();
   const { congress, type, number, title, version } = state.doc;
   const { start, end, quote } = found;
   const annotation = store.add({ doc: { congress, type, number, title }, version, start, end, quote, color });
@@ -190,7 +232,7 @@ function focusNote(id) {
   showPane("notes");
   const card = cardFor(id);
   card?.scrollIntoView({ block: "nearest" });
-  card?.querySelector("textarea").focus({ preventScroll: true });
+  card?.querySelector("textarea")?.focus({ preventScroll: true });
 }
 
 function renderAnnotations() {
@@ -208,19 +250,62 @@ function renderAnnotations() {
     }
     nodes.push(annotationCard(a));
   }
+  const shared = everything || !state.doc?.version ? [] : store.publicFor(state.doc.version);
+  if (shared.length) nodes.push(el("h3", { textContent: "Public notes" }), ...shared.map(publicCard));
   $("annotations").replaceChildren(...nodes);
-  $("notes-status").textContent = items.length ? ""
+  $("notes-status").textContent = items.length || shared.length ? ""
+    : !me ? "Log in to highlight text and add notes. Public notes for the open document appear here."
     : everything ? "You have no annotations yet."
     : state.doc?.text ? "Select text in the document, then choose red or blue to highlight it and add a note."
     : "Annotations for the open document appear here.";
   markActive();
 }
 
-function annotationCard(a) {
+function quoteButton(a) {
   const quote = el("button", { type: "button", className: "quote", title: "Show in document",
     textContent: a.quote.replace(/\s+/g, " ") });
   quote.addEventListener("click", () =>
     state.doc?.version === a.version ? revealHighlight(a.id) : openDocument(a.doc, a.version, a.id));
+  return quote;
+}
+
+/** Three totals, one per party: votes for minus votes against from that party's users. */
+function scoreView(score) {
+  const names = { blue: "Left", purple: "Moderate", red: "Conservative" };
+  const view = el("span", { className: "score", title: "Trust score: votes for minus votes against, by the voters' party" });
+  for (const [color, name] of Object.entries(names)) {
+    const n = score[color];
+    view.append(el("span", { className: color }, `${name} `, el("b", { textContent: n > 0 ? `+${n}` : String(n).replace("-", "−") })));
+  }
+  return view;
+}
+
+/** Someone else's note. The server sends only the author's trust score, never who they are. */
+function publicCard(a) {
+  const actions = el("div", { className: "actions" });
+  for (const [value, text] of [[1, "Trustworthy"], [-1, "Not trustworthy"]]) {
+    const button = el("button", { type: "button", textContent: text });
+    button.setAttribute("aria-pressed", a.myVote === value);
+    button.addEventListener("click", async () => {
+      if (!me) return openLogin();
+      for (const b of actions.children) b.disabled = true;
+      try {
+        await store.vote(a.id, a.myVote === value ? 0 : value);
+      } catch (error) {
+        alert(`Your vote was not saved: ${error.message}`);
+      }
+      renderAnnotations();
+    });
+    actions.append(button);
+  }
+  const card = el("article", { className: a.color }, quoteButton(a),
+    el("p", { className: "note", textContent: a.note }), scoreView(a.score), actions);
+  card.dataset.id = a.id;
+  return card;
+}
+
+function annotationCard(a) {
+  const quote = quoteButton(a);
 
   const note = el("textarea", { value: a.note, rows: 2, placeholder: "Add a note" });
   note.setAttribute("aria-label", "Note");
@@ -234,6 +319,13 @@ function annotationCard(a) {
     renderHighlights();
     renderAnnotations();
   });
+  const share = el("button", { type: "button", textContent: a.status === "published" ? "Make private" : "Make public" });
+  share.title = a.status === "published" ? "Only you will see this note" : "Everyone will see this note with your trust score, but not your name";
+  share.hidden = a.status === "hidden"; // hidden by a moderator
+  share.addEventListener("click", () => {
+    store.update(a.id, { status: a.status === "published" ? "draft" : "published" });
+    renderAnnotations();
+  });
   const remove = el("button", { type: "button", textContent: "Delete" });
   remove.addEventListener("click", () => {
     const current = store.all().find((item) => item.id === a.id);
@@ -243,10 +335,71 @@ function annotationCard(a) {
     renderAnnotations();
   });
 
-  const card = el("article", { className: a.color }, quote, note, el("div", { className: "actions" }, recolor, remove));
+  const card = el("article", { className: a.color }, quote, note, el("div", { className: "actions" }, share, recolor, remove));
   card.dataset.id = a.id;
   return card;
 }
+
+// ---------- Account ----------
+
+const accountTabs = new BroadcastChannel("congress-reader:account");
+accountTabs.onmessage = async () => { if (await store.settle()) location.reload(); };
+const postJson = (url, data) =>
+  getJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+
+function accountChanged() {
+  accountTabs.postMessage("changed");
+  location.reload();
+}
+
+function renderAccount() {
+  const button = el("button", { type: "button", textContent: me ? "Log out" : "Log in or sign up" });
+  button.addEventListener("click", me ? logOut : openLogin);
+  $("account").replaceChildren(...(me ? [el("strong", { textContent: me.username }), button, scoreView(me.score)] : [button]));
+}
+
+async function logOut() {
+  if (!(await store.settle()) && !confirm("Some changes are not saved and will be lost. Log out anyway?")) return;
+  try {
+    await postJson("/api/logout", {});
+    accountChanged();
+  } catch (error) {
+    alert(`You are still logged in: ${error.message}`);
+  }
+}
+
+let signingUp = false;
+function setLoginMode(signup) {
+  signingUp = signup;
+  const text = signup ? "Create an account" : "Log in";
+  $("login-title").textContent = text;
+  $("login").querySelector(".primary").textContent = text;
+  $("login-switch").textContent = signup ? "I have an account" : "Create an account";
+  $("party").hidden = $("party").disabled = !signup;
+  const password = $("login").querySelector("[name=password]");
+  password.autocomplete = signup ? "new-password" : "current-password";
+  password.minLength = signup ? 8 : 0;
+  $("login-error").textContent = "";
+}
+function openLogin() {
+  setLoginMode(false);
+  $("login").showModal();
+}
+$("login-switch").addEventListener("click", () => setLoginMode(!signingUp));
+$("login-cancel").addEventListener("click", () => $("login").close());
+$("login").querySelector("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const submit = $("login").querySelector(".primary");
+  submit.disabled = true;
+  $("login-error").textContent = "";
+  try {
+    await postJson(signingUp ? "/api/signup" : "/api/login", Object.fromEntries(new FormData(e.target)));
+    accountChanged();
+  } catch (error) {
+    $("login-error").textContent = error.message;
+    submit.disabled = false;
+  }
+});
 
 // ---------- Events ----------
 
@@ -303,10 +456,12 @@ for (let c = currentCongress; c >= 103; c--) {
   $("congress").add(new Option(`${c} (${year}–${String(year + 1).slice(2)})`, c));
 }
 try {
-  await store.init();
+  me = (await getJson("/api/me")).user;
+  if (me) await store.init();
 } catch {
   alert("Your saved annotations could not be loaded. Check that server.py is running, then reload the page.");
 }
+renderAccount();
 renderAnnotations();
 loadBills({ reset: true });
 let last = null;
