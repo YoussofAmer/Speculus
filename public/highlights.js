@@ -1,4 +1,5 @@
 // Converts between text selections, character offsets and <mark> elements.
+import { blocks } from "./layout.js";
 
 /** Selected offsets inside `root`, without surrounding whitespace, or null. */
 export function selectionOffsets(root) {
@@ -17,16 +18,57 @@ export function selectionOffsets(root) {
   return { start, end: start + quote.length, quote, rect: range.getBoundingClientRect() };
 }
 
-/** Draws `text` into `root`. Where highlights overlap, the newest is on top. */
+const drawn = new WeakMap(); // root -> what render() last put there
+
+/**
+ * Draws `text` into `root`. Where highlights overlap, the newest is on top.
+ * Every character of the text stays in the page, in order, so offsets keep matching.
+ */
 export function render(root, text, annotations) {
-  const edges = [...new Set([0, text.length, ...annotations.flatMap((a) => [a.start, a.end])])]
-    .sort((a, b) => a - b);
+  let page = drawn.get(root);
+  if (page?.text !== text || root.firstChild !== page.nodes[0]) {
+    page = { text, blocks: blocks(text), marked: new Set() };
+    page.nodes = page.blocks.map((block) => {
+      const node = document.createElement("div");
+      node.className = [block.kind, block.hang && `hang-${block.hang}`].filter(Boolean).join(" ");
+      if (block.level) node.style.setProperty("--level", block.level);
+      fill(node, text, block, []);
+      return node;
+    });
+    root.replaceChildren(...page.nodes);
+    drawn.set(root, page);
+  }
+  // Redraw only the blocks that have highlights now or had them before.
   const newestFirst = [...annotations].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const marked = new Set();
+  if (newestFirst.length) {
+    page.blocks.forEach((block, i) => {
+      if (newestFirst.some((a) => a.start < block.end && a.end > block.start)) marked.add(i);
+    });
+  }
+  for (const i of new Set([...page.marked, ...marked])) {
+    const block = page.blocks[i];
+    fill(page.nodes[i], text, block, newestFirst.filter((a) => a.start < block.end && a.end > block.start));
+  }
+  page.marked = marked;
+}
+
+function fill(node, text, block, newestFirst) {
+  const inside = (n) => Math.max(block.start, Math.min(n, block.end));
+  const edges = [...new Set([block.start, block.end, ...block.joins.flat(),
+    ...newestFirst.flatMap((a) => [inside(a.start), inside(a.end)])])].sort((a, b) => a - b);
   const parts = [];
   for (let i = 0; i < edges.length - 1; i++) {
     const [from, to] = [edges[i], edges[i + 1]];
-    const covering = newestFirst.filter((a) => a.start <= from && a.end >= to);
     const slice = text.slice(from, to);
+    if (block.joins.some(([start, end]) => from >= start && to <= end)) {
+      const join = document.createElement("span");
+      join.className = "join";
+      join.textContent = slice;
+      parts.push(join);
+      continue;
+    }
+    const covering = newestFirst.filter((a) => a.start <= from && a.end >= to);
     if (!covering.length) {
       parts.push(document.createTextNode(slice));
       continue;
@@ -37,7 +79,7 @@ export function render(root, text, annotations) {
     mark.dataset.ids = covering.map((a) => a.id).join(" ");
     parts.push(mark);
   }
-  root.replaceChildren(...parts);
+  node.replaceChildren(...parts);
 }
 
 export const marksFor = (root, id) => root.querySelectorAll(`mark[data-ids~="${id}"]`);

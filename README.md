@@ -21,6 +21,7 @@ Get a free key at https://api.congress.gov/sign-up/. Without one the app uses
 - `db.py`: the SQLite tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query
 - `public/app.js`: the three panels and their events
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
+- `public/layout.js`: finds the paragraphs, headings and tables in a bill's plain text
 - `public/store.js`: the page's copy of the annotations, saved to the server as they change
 - `public/style.css`: colours are variables at the top; light and dark follow the system
 

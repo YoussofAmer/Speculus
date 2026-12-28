@@ -4,6 +4,7 @@
   --page: light-dark(#e9eae8, #17191a);
   --panel: light-dark(#f6f6f4, #1f2223);
   --paper: light-dark(#ffffff, #26292b);
+  --reading: light-dark(#faf7ef, #26292b);
   --ink: light-dark(#1b1e20, #e6e7e5);
   --muted: light-dark(#5c6265, #a2a8aa);
   --line: light-dark(#d3d5d2, #3a3e40);
@@ -86,7 +87,7 @@ select, input, textarea, .status button, #more {
 #more { display: block; margin: 0 16px 16px; }
 
 /* Reader */
-.reader { background: var(--paper); }
+.reader { background: var(--reading); }
 .doc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }
 .doc-line select { max-width: 100%; }
 .doc-line a { color: inherit; }
@@ -99,12 +100,29 @@ h1 {
   overflow: auto;
   text-wrap: pretty;
 }
-/* The source text is laid out in fixed-width columns, so keep it monospaced. */
 #doc-text {
-  width: max-content;
+  max-width: 46rem;
   margin: 0 auto;
   padding: 24px 24px 40vh;
-  font: 14px/1.6 "Source Code Pro", "DejaVu Sans Mono", Consolas, Menlo, monospace;
+  font: 13pt/2 Arial, "Liberation Sans", Helvetica, sans-serif;
+  overflow-wrap: break-word;
+}
+/* Blocks come from layout.js. The source's own line breaks and indents collapse. */
+#doc-text .para { margin: 0 0 .4em calc(var(--level, 0) * 1.4em); }
+#doc-text .hang-first { text-indent: 1.4em; }
+#doc-text .hang-rest { padding-left: 1.4em; text-indent: -1.4em; }
+#doc-text .centre { margin: .8em 0; text-align: center; text-wrap: balance; }
+#doc-text .right { white-space: pre-line; text-align: right; }
+#doc-text .section { margin: 1.2em 0 .4em; font-weight: 700; }
+#doc-text .rule { height: 1px; margin: 1.2em 0; overflow: hidden; background: var(--line); color: transparent; }
+#doc-text .gap { height: 0; overflow: hidden; }
+#doc-text .join { display: none; }
+/* Tables line up their columns with spaces, which needs a monospaced font. */
+#doc-text .table {
+  margin: 1em 0;
+  overflow-x: auto;
+  white-space: pre;
+  font: 13px/1.6 "Source Code Pro", "DejaVu Sans Mono", Consolas, Menlo, monospace;
 }
 #doc-text:empty { display: none; }
 mark { color: inherit; cursor: pointer; text-decoration: underline 2px; text-underline-offset: 3px; }
@@ -173,5 +191,5 @@ fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); 
   .panes button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
   .list, .reader, .notes { display: none; border: 0; }
   [data-pane="list"] .list, [data-pane="reader"] .reader, [data-pane="notes"] .notes { display: flex; }
-  #doc-text { margin: 0; padding: 16px 16px 40vh; font-size: 12px; }
+  #doc-text { padding: 16px 16px 40vh; }
 }
