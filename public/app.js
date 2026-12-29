@@ -569,6 +569,11 @@ function voteView(a) {
   return view;
 }
 
+const untilText = (time) => (time.startsWith("9999") ? "until a moderator lifts it" : `until ${when(time)}`);
+/** Why you cannot change what others see, or "" if you can. The server checks this too. */
+const suspension = () => (me?.suspendedUntil && Date.parse(me.suspendedUntil) > Date.now()
+  ? `Your account is suspended ${untilText(me.suspendedUntil)}.` : "");
+
 /** Someone else's note. The server sends only the author's trust score, never who they are. */
 function publicCard(a) {
   const card = el("article", { className: a.color }, quoteButton(a),
@@ -583,7 +588,7 @@ function annotationCard(a) {
   const published = a.status === "published";
   const uncited = published && !a.sources.length; // made public before sources were required
 
-  const note = el("textarea", { value: a.note, rows: 2, placeholder: "Add a note", readOnly: uncited });
+  const note = el("textarea", { value: a.note, rows: 2, placeholder: "Add a note", readOnly: uncited || (published && !!suspension()) });
   note.setAttribute("aria-label", "Note");
   note.addEventListener("input", () => store.update(a.id, { note: note.value }));
   note.addEventListener("focus", () => { state.activeId = a.id; markActive(); });
@@ -601,6 +606,7 @@ function annotationCard(a) {
     : "Everyone will see this note with your trust score, but not your name. It needs at least one source.";
   share.hidden = a.status === "hidden"; // hidden by a moderator
   share.addEventListener("click", () => {
+    if (!published && suspension()) return alert(`${suspension()} You can still keep private notes.`);
     if (!published && !a.sources.length) return sources.ask("Add at least one source before making this note public.");
     store.update(a.id, { status: published ? "draft" : "published" });
     renderAnnotations();
@@ -687,6 +693,10 @@ function makeSourceEditor(id) {
   const current = () => store.all().find((item) => item.id === id);
 
   const change = (sources) => {
+    if (current().status === "published" && suspension()) {
+      error.textContent = `${suspension()} You cannot change a public note.`;
+      return;
+    }
     error.textContent = "";
     store.update(id, { sources });
     renderAnnotations();
@@ -1012,7 +1022,21 @@ async function moderation(method, data) {
   if (state.doc?.version) loadPublicNotes(docRequest);
 }
 
-function drawModeration({ waiting, hidden }) {
+/** The writer's record. Moderators never learn who it is. */
+const recordText = ({ strikes, suspendedUntil }) =>
+  `By this writer, moderators have hidden ${strikes} ${strikes === 1 ? "thing" : "things"}.`
+  + (suspendedUntil ? ` Suspended ${untilText(suspendedUntil)}.` : "");
+
+let suspending = null; // the note or comment whose writer the open window is about
+$("suspend-cancel").addEventListener("click", () => $("suspend").close());
+$("suspend").querySelector("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const days = Number(new FormData(e.target).get("days"));
+  $("suspend").close();
+  moderation("PUT", { ...suspending, action: "suspend", days: days || null });
+});
+
+function drawModeration({ waiting, hidden, suspended }) {
   const card = (item, ...actions) => {
     const target = { annotation: item.annotation, comment: item.comment };
     const open = el("button", { type: "button", className: "quote", title: "Show in document",
@@ -1027,15 +1051,31 @@ function drawModeration({ waiting, hidden }) {
         el("li", {}, el("b", { textContent: REASONS[r.reason] ?? r.reason }), r.details ? `: ${r.details}` : "",
           el("span", { className: "detail", textContent: ` ${when(r.createdAt)}` })))));
     }
-    node.append(el("div", { className: "actions" }, ...actions.map(([action, text]) => {
+    const buttons = actions.map(([action, text]) => {
       const button = el("button", { type: "button", textContent: text });
       button.addEventListener("click", () => moderation("PUT", { ...target, action }));
       return button;
-    })));
+    });
+    const suspend = el("button", { type: "button", textContent: item.suspendedUntil ? "Change suspension" : "Suspend writer" });
+    suspend.addEventListener("click", () => {
+      suspending = target;
+      $("suspend").querySelector("form").reset();
+      $("suspend").showModal();
+    });
+    node.append(el("p", { className: `detail${item.strikes > 1 ? " repeat" : ""}`, textContent: recordText(item) }),
+      el("div", { className: "actions" }, ...buttons, suspend));
     return node;
   };
   const nodes = waiting.map((item) => card(item, ["hide", "Hide it"], ["keep", "Keep it"]));
   if (hidden.length) nodes.push(el("h3", { textContent: "Hidden" }), ...hidden.map((item) => card(item, ["restore", "Make visible again"])));
+  if (suspended.length) nodes.push(el("h3", { textContent: "Suspended accounts" }));
+  for (const s of suspended) {
+    const lift = el("button", { type: "button", textContent: "Lift suspension" });
+    lift.addEventListener("click", () => moderation("PUT", { action: "lift", suspension: s.id }));
+    nodes.push(el("article", {}, el("p", { className: "note", textContent: s.text == null ? "(what led to it was deleted)" : s.text || "(no text)" }),
+      el("p", { className: "detail", textContent: `${recordText(s)} Since ${when(s.createdAt)}.` }),
+      el("div", { className: "actions" }, lift)));
+  }
   $("moderation-list").replaceChildren(...nodes);
 }
 
@@ -1067,6 +1107,7 @@ function renderAccount() {
   const remove = el("button", { type: "button", textContent: "Delete account" });
   remove.addEventListener("click", () => { $("delete-error").textContent = ""; $("delete-account").showModal(); });
   $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, moderateButton, button, remove, scoreView(me.score));
+  if (suspension()) $("account").append(el("p", { className: "suspended", textContent: `${suspension()} You can still read, keep private notes and delete what you wrote.` }));
 }
 
 $("delete-cancel").addEventListener("click", () => $("delete-account").close());

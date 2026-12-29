@@ -132,6 +132,29 @@ CREATE UNIQUE INDEX IF NOT EXISTS reports_comment ON reports (comment_id, report
 CREATE INDEX IF NOT EXISTS reports_annotation ON reports (annotation_id);
 CREATE INDEX IF NOT EXISTS reports_reporter ON reports (reporter_id, created_at);
 
+-- One row for each note or comment that moderators have hidden. Like votes, they outlive what
+-- they are about, so nobody can clear their record by deleting it. Restoring it removes the row.
+CREATE TABLE IF NOT EXISTS strikes (
+    id            {identity},
+    user_id       INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    annotation_id TEXT NOT NULL,
+    comment_id    INTEGER,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS strikes_user ON strikes (user_id);
+
+CREATE TABLE IF NOT EXISTS suspensions (
+    id            {identity},
+    user_id       INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    annotation_id TEXT NOT NULL,              -- what led to it; may be deleted by now
+    comment_id    INTEGER,
+    created_at    TEXT NOT NULL,
+    created_by    INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    ends_at       TEXT NOT NULL,              -- the year 9999 when it has no end
+    lifted_at     TEXT                        -- set when a moderator ends or replaces it early
+);
+CREATE INDEX IF NOT EXISTS suspensions_user ON suspensions (user_id);
+
 -- annotation_id has no foreign key on purpose: votes outlive a deleted note, so
 -- nobody can repair their score by deleting the notes that hurt it.
 CREATE TABLE IF NOT EXISTS votes (
@@ -149,6 +172,7 @@ DAY = 86400
 COMMENTS_PER_WINDOW = 20  # per person
 COMMENT_WINDOW = 600  # seconds
 REPORTS_PER_DAY = 30  # per person
+NO_END = "9999-12-31T00:00:00.000Z"
 Errors = (sqlite3.Error,)  # what callers should catch; init() adds PostgreSQL's
 _pool = None
 
@@ -313,6 +337,25 @@ def session_user(token_hash):
                          {"token": token_hash, "now": int(time.time())}).fetchone()
 
 
+def _suspended_until(c, user_id):
+    return c.execute("""SELECT MAX(ends_at) AS t FROM suspensions
+                        WHERE user_id = :user AND lifted_at IS NULL AND ends_at > :now""",
+                     {"user": user_id, "now": now()}).fetchone()["t"]
+
+
+def suspended_until(user_id):
+    """When the account's suspension ends, or None if it is not suspended."""
+    with connect() as c:
+        return _suspended_until(c, user_id)
+
+
+def _check_active(c, user_id):
+    """Suspended people can read, keep private notes and delete things, but nothing that others see."""
+    end = _suspended_until(c, user_id)
+    if end:
+        raise Refused("Your account is suspended " + ("until a moderator lifts it." if end == NO_END else f"until {end[:10]}."))
+
+
 def _score(c, author_id):
     score = dict.fromkeys(PARTIES.values(), 0)
     for row in c.execute("""SELECT u.party, SUM(v.value) AS total FROM votes v JOIN users u ON u.id = v.voter_id
@@ -331,6 +374,7 @@ def vote(annotation_id, voter_id, value):
     """Sets a vote (1, -1, or 0 to withdraw). Returns the author's new score, or None if not allowed."""
     ids = {"note": annotation_id, "voter": voter_id}
     with connect() as c:
+        _check_active(c, voter_id)
         note = c.execute("""SELECT user_id FROM annotations
                             WHERE id = :note AND status = 'published' AND user_id <> :voter""", ids).fetchone()
         if not note:
@@ -500,12 +544,14 @@ def save_annotation(a, user_id):
     bill = _bill(a["doc"]["congress"], a["doc"]["type"], a["doc"]["number"])
     time_now = now()
     with connect() as c:
-        if a["status"] == "published" and not a["sources"]:
+        if a["status"] == "published":
             saved = c.execute("SELECT user_id, status, note, sources FROM annotations WHERE id = :id",
                               {"id": a["id"]}).fetchone()
             if not (saved and saved["user_id"] == user_id and saved["status"] == "published"
-                    and saved["sources"] == "[]" and saved["note"] == a["note"]):
-                raise Refused("Public notes need at least one source.")
+                    and saved["sources"] == json.dumps(a["sources"]) and saved["note"] == a["note"]):
+                _check_active(c, user_id)
+                if not a["sources"]:
+                    raise Refused("Public notes need at least one source.")
         # Notes imported from a browser can refer to a bill the server has not seen yet.
         c.execute("""INSERT INTO bills (congress, type, number, title, updated_at)
                      VALUES (:congress, :type, :number, :title, :now) ON CONFLICT DO NOTHING""",
@@ -577,6 +623,7 @@ def _open_note(c, annotation_id):
 def add_comment(annotation_id, user_id, text):
     ids = {"note": annotation_id, "user": user_id}
     with connect() as c:
+        _check_active(c, user_id)
         author = _open_note(c, annotation_id)
         since = datetime.fromtimestamp(time.time() - COMMENT_WINDOW, timezone.utc).isoformat(timespec="milliseconds")
         if c.execute("SELECT count(*) AS n FROM comments WHERE user_id = :user AND created_at > :since",
@@ -598,6 +645,7 @@ def add_comment(annotation_id, user_id, text):
 def edit_comment(annotation_id, comment_id, user_id, text):
     """Only the writer can change a reply. False if it is not theirs."""
     with connect() as c:
+        _check_active(c, user_id)
         _open_note(c, annotation_id)
         return c.execute("""UPDATE comments SET text = :text, edited_at = :now
                             WHERE id = :id AND annotation_id = :note AND user_id = :user AND hidden = 0""",
@@ -662,6 +710,7 @@ def report(annotation_id, comment_id, reporter_id, reason, details):
     """Reports a public note, or one comment on it. Reporting the same thing twice changes nothing."""
     ids = {"note": annotation_id, "comment": comment_id, "user": reporter_id}
     with connect() as c:
+        _check_active(c, reporter_id)
         if comment_id is None:
             found = c.execute("SELECT user_id FROM annotations WHERE id = :note AND status = 'published'", ids).fetchone()
         else:
@@ -689,7 +738,12 @@ _WAITING = """
     JOIN bill_versions v ON v.id = a.version_id
     JOIN bills b ON b.id = v.bill_id
     WHERE r.decision IS NULL AND a.status = 'published' AND (r.comment_id IS NULL OR m.hidden = 0) """
-_TARGET = """a.id AS annotation_id, a.note, a.sources, a.quote, a.version_id,
+_WRITER = "COALESCE(m.user_id, a.user_id)"
+_TARGET = f"""
+    (SELECT count(*) FROM strikes WHERE user_id = {_WRITER}) AS strikes,
+    (SELECT MAX(ends_at) FROM suspensions
+     WHERE user_id = {_WRITER} AND lifted_at IS NULL AND ends_at > :now) AS suspended,
+    a.id AS annotation_id, a.note, a.sources, a.quote, a.version_id,
     b.congress, b.type, b.number, b.title, m.id AS comment_id, m.text """
 
 
@@ -701,25 +755,38 @@ def waiting_reports():
 
 
 def moderation():
-    """What moderators see. Like readers, they are not told who wrote or reported anything."""
+    """What moderators see. Like readers, they are not told who wrote or reported anything.
+
+    About a writer they only learn how many of their things were hidden and if they are suspended.
+    """
     def target(r):
         return {"annotation": r["annotation_id"], "comment": r["comment_id"], "version": r["version_id"],
                 "doc": {"congress": str(r["congress"]), "type": r["type"], "number": str(r["number"]), "title": r["title"]},
                 "quote": r["quote"][:300], "note": r["note"], "sources": json.loads(r["sources"]), "text": r["text"],
-                "reports": []}
+                "strikes": r["strikes"], "suspendedUntil": r["suspended"], "reports": []}
 
+    time_now = {"now": now()}
     with connect() as c:
         waiting = {}
         for r in c.execute(f"""SELECT r.reason, r.details, r.created_at, {_TARGET} {_WAITING}
-                               ORDER BY r.id LIMIT 500""").fetchall():
+                               ORDER BY r.id LIMIT 500""", time_now).fetchall():
             item = waiting.setdefault((r["annotation_id"], r["comment_id"]), target(r))
             item["reports"].append({"reason": r["reason"], "details": r["details"], "createdAt": r["created_at"]})
         joins = "JOIN bill_versions v ON v.id = a.version_id JOIN bills b ON b.id = v.bill_id"
         notes = c.execute(f"""SELECT {_TARGET} FROM annotations a {joins} LEFT JOIN comments m ON m.id IS NULL
-                              WHERE a.status = 'hidden' ORDER BY a.updated_at DESC LIMIT 100""").fetchall()
+                              WHERE a.status = 'hidden' ORDER BY a.updated_at DESC LIMIT 100""", time_now).fetchall()
         comments = c.execute(f"""SELECT {_TARGET} FROM comments m JOIN annotations a ON a.id = m.annotation_id {joins}
-                                 WHERE m.hidden = 1 ORDER BY m.id DESC LIMIT 100""").fetchall()
-    return {"waiting": list(waiting.values()), "hidden": [target(r) for r in [*notes, *comments]]}
+                                 WHERE m.hidden = 1 ORDER BY m.id DESC LIMIT 100""", time_now).fetchall()
+        suspended = c.execute("""
+            SELECT s.id, s.created_at, s.ends_at, s.comment_id, a.note, m.text,
+                   (SELECT count(*) FROM strikes WHERE user_id = s.user_id) AS strikes
+            FROM suspensions s
+            LEFT JOIN annotations a ON a.id = s.annotation_id
+            LEFT JOIN comments m ON m.id = s.comment_id
+            WHERE s.lifted_at IS NULL AND s.ends_at > :now ORDER BY s.id DESC LIMIT 100""", time_now).fetchall()
+    return {"waiting": list(waiting.values()), "hidden": [target(r) for r in [*notes, *comments]],
+            "suspended": [{"id": r["id"], "createdAt": r["created_at"], "suspendedUntil": r["ends_at"], "strikes": r["strikes"],
+                           "text": r["note"] if r["comment_id"] is None else r["text"]} for r in suspended]}
 
 
 def moderate(moderator_id, annotation_id, comment_id, action):
@@ -741,12 +808,53 @@ def moderate(moderator_id, annotation_id, comment_id, action):
             # Only the latest decision matters to the writer.
             c.execute(f"DELETE FROM notifications WHERE annotation_id = :note AND {same} AND kind IS NOT NULL", ids)
             _notify(c, found["user_id"], annotation_id, comment_id, "hidden" if hide else "restored")
+            if hide:
+                c.execute("""INSERT INTO strikes (user_id, annotation_id, comment_id, created_at)
+                             VALUES (:user, :note, :comment, :now)""", {**ids, "user": found["user_id"], "now": now()})
+            else:
+                c.execute(f"DELETE FROM strikes WHERE annotation_id = :note AND {same}", ids)
         if action == "restore":
             return True
         closed = c.execute(f"""UPDATE reports SET decision = :action, decided_at = :now, decided_by = :moderator
                                WHERE annotation_id = :note AND {same} AND decision IS NULL""",
                            {**ids, "action": action, "now": now(), "moderator": moderator_id}).rowcount
         return action == "hide" or closed > 0
+
+
+def suspend(moderator_id, annotation_id, comment_id, days):
+    """Suspends whoever wrote a reported or hidden note or comment. days is None for no end.
+
+    A new suspension replaces the current one. False if there is nothing to suspend for.
+    """
+    ids = {"note": annotation_id, "comment": comment_id}
+    same = "r.comment_id IS NULL" if comment_id is None else "r.comment_id = m.id"
+    with connect() as c:
+        writer = c.execute(f"""
+            SELECT u.id, u.is_moderator FROM annotations a
+            LEFT JOIN comments m ON m.id = :comment AND m.annotation_id = a.id
+            JOIN users u ON u.id = {'a.user_id' if comment_id is None else 'm.user_id'}
+            WHERE a.id = :note AND a.status <> 'draft'
+                AND ({"a.status = 'hidden'" if comment_id is None else 'm.hidden = 1'}
+                     OR EXISTS (SELECT 1 FROM reports r WHERE r.annotation_id = a.id AND {same}))""", ids).fetchone()
+        if not writer:
+            return False
+        if writer["is_moderator"]:
+            raise Refused("Moderators cannot be suspended. Take the role away with make_moderator.py first.")
+        c.execute("UPDATE suspensions SET lifted_at = :now WHERE user_id = :user AND lifted_at IS NULL",
+                  {"now": now(), "user": writer["id"]})
+        end = NO_END
+        if days is not None:
+            end = datetime.fromtimestamp(time.time() + days * DAY, timezone.utc).isoformat(timespec="milliseconds")
+        c.execute("""INSERT INTO suspensions (user_id, annotation_id, comment_id, created_at, created_by, ends_at)
+                     VALUES (:user, :note, :comment, :now, :moderator, :end)""",
+                  {**ids, "user": writer["id"], "now": now(), "moderator": moderator_id, "end": end.replace("+00:00", "Z")})
+        return True
+
+
+def lift_suspension(suspension_id):
+    with connect() as c:
+        return c.execute("UPDATE suspensions SET lifted_at = :now WHERE id = :id AND lifted_at IS NULL AND ends_at > :now",
+                         {"now": now(), "id": suspension_id}).rowcount > 0
 
 
 def set_moderator(username, on):

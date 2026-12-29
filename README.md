@@ -31,7 +31,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `sources.py`: reads committee reports for the studies they cite and how they explain each section of a bill
 - `title_words.txt`: words and word pairs common in bill titles, used for search suggestions; `make_title_words.py` rebuilds it
 - `auth.py`: password hashing, session tokens and login throttling
-- `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`, `comments`, `notifications`, `reports`) and every query
+- `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`, `comments`, `notifications`, `reports`, `strikes`, `suspensions`) and every query
 - `make_moderator.py`: gives an account the moderator role, or takes it away
 - `public/app.js`: the three panels and their events
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
@@ -56,6 +56,9 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - Logged-in readers can report a public note or comment. Reports wait for a moderator, who hides it or keeps it;
   nothing is hidden automatically, because a group could use that to silence people. Moderators do not see who wrote
   or reported anything. To make someone a moderator, run `.venv/bin/python make_moderator.py USERNAME`.
+- Moderators see how many things by the same writer were hidden, and can suspend that writer for 7 days, 30 days or
+  until it is lifted. Nothing is automatic. A suspended person can read, keep private notes and delete things, but not
+  publish, comment, vote or report. Someone can still get around it by making another account.
 - The inbox lists comments and upvotes on your notes. An open page checks every 2 minutes while someone is using it.
 - `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 5 new accounts per
   network address per day. There is no password reset yet.

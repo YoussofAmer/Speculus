@@ -144,6 +144,24 @@
     </form>
   </dialog>
 
+  <dialog id="suspend" aria-labelledby="suspend-title">
+    <form>
+      <h2 id="suspend-title">Suspend the writer?</h2>
+      <fieldset>
+        <legend>For how long?</legend>
+        <label><input type="radio" name="days" value="7" required> 7 days</label>
+        <label><input type="radio" name="days" value="30"> 30 days</label>
+        <label><input type="radio" name="days" value="0"> Until a moderator lifts it</label>
+      </fieldset>
+      <p class="hint">They can't publish or change public notes, comment, vote or report. They can still read, keep private notes and
+        delete what they wrote. What is already public stays until you hide it.</p>
+      <div class="actions">
+        <button type="submit" class="danger">Suspend</button>
+        <button type="button" id="suspend-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="delete-account" aria-labelledby="delete-title">
     <form>
       <h2 id="delete-title">Delete your account?</h2>

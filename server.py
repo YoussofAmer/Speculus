@@ -20,6 +20,7 @@ GET /api/notifications                              -> your inbox: comments and 
 PUT /api/notifications                              -> mark as read: {"id": 5} for one, {"upTo": 5} for all until then
 POST /api/reports                                   -> report a note or comment: {"annotation", "comment", "reason", "details"}
 GET, PUT /api/moderation                            -> moderators only: reported and hidden things, and what to do with them
+                                                       or their writers: hide, keep, restore, suspend, lift
 """
 import gzip
 import hashlib
@@ -578,6 +579,7 @@ class Handler(SimpleHTTPRequestHandler):
             user = self.user()
             return {"user": user and {"username": user["username"], "party": user["party"],
                                       "moderator": bool(user["is_moderator"]),
+                                      "suspendedUntil": db.suspended_until(user["id"]),
                                       "score": db.score(user["id"])}}
         if match and match[2] in BILL_TYPES:
             return get_document(*match.groups(), query.get("version"))
@@ -652,10 +654,24 @@ class Handler(SimpleHTTPRequestHandler):
     def moderate(self):
         moderator = self.require_moderator()
         data = self.read_json()
-        note, comment = check_target(data)
-        if data.get("action") not in ("hide", "keep", "restore"):
-            raise ApiError(400, "Invalid action.")
-        if not db.moderate(moderator["id"], note, comment, data["action"]):
+        action = data.get("action") if isinstance(data, dict) else None
+        if action == "lift":
+            suspension = data.get("suspension")
+            if type(suspension) is not int or not 0 < suspension < 2**31:
+                raise ApiError(400, "Invalid suspension.")
+            done = db.lift_suspension(suspension)
+        else:
+            note, comment = check_target(data)
+            if action == "suspend":
+                days = data.get("days", 0)
+                if days is not None and (type(days) is not int or not 1 <= days <= 365):
+                    raise ApiError(400, "Choose how long.")
+                done = db.suspend(moderator["id"], note, comment, days)
+            elif action in ("hide", "keep", "restore"):
+                done = db.moderate(moderator["id"], note, comment, action)
+            else:
+                raise ApiError(400, "Invalid action.")
+        if not done:
             raise ApiError(409, "This was already handled, or its author removed it.")
         return db.moderation()
 
