@@ -536,6 +536,14 @@ function scoreView(score) {
   return view;
 }
 
+/** Tells readers that a note changed after it became public, and when. Empty if it did not. */
+function editedLabel(a) {
+  const node = el("p", { className: "detail edited" });
+  if (a.editedAt) node.append("Edited ", el("time", { dateTime: a.editedAt, textContent: when(a.editedAt) }));
+  return node;
+}
+store.onEdited((a) => cardFor(a.id)?.querySelector(".edited")?.replaceWith(editedLabel(a)));
+
 /** Upvotes are also votes on how trustworthy the author is, so they feed the trust score. */
 function voteView(a) {
   const total = el("b", { textContent: signed(a.votes) });
@@ -564,7 +572,7 @@ function voteView(a) {
 /** Someone else's note. The server sends only the author's trust score, never who they are. */
 function publicCard(a) {
   const card = el("article", { className: a.color }, quoteButton(a),
-    el("p", { className: "note", textContent: a.note }), sourceList(a.sources), scoreView(a.score), voteView(a), threadView(a, false));
+    el("p", { className: "note", textContent: a.note }), editedLabel(a), sourceList(a.sources), scoreView(a.score), voteView(a), threadView(a, false));
   card.dataset.id = a.id;
   return card;
 }
@@ -612,7 +620,7 @@ function annotationCard(a) {
     renderAnnotations();
   });
 
-  const card = el("article", { className: a.color }, quote, note);
+  const card = el("article", { className: a.color }, quote, note, editedLabel(a));
   if (uncited) card.append(el("p", { className: "detail", textContent: "Public notes now need a source. Add one to edit this note." }));
   card.append(sources.node, el("div", { className: "actions" }, share, lock, recolor, remove));
   if (published) card.append(el("p", { className: "detail", textContent: `Votes: ${signed(a.votes)}` }));
@@ -782,7 +790,7 @@ function makeThread(id, own) {
   function commentView(c) {
     const item = el("li", {}, el("p", { className: "detail" },
       el("b", { textContent: (c.speaker ? `Reader ${c.speaker}` : "Note's author") + (c.mine ? " (you)" : "") }),
-      ` · ${when(c.createdAt)}${c.edited ? " · edited" : ""}`));
+      ` · ${when(c.createdAt)}${c.editedAt ? ` · edited ${when(c.editedAt)}` : ""}`));
     if (editing?.id === c.id) {
       const box = el("textarea", { value: editing.text, rows: 2, maxLength: 2000 });
       box.setAttribute("aria-label", "Edit your comment");

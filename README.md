@@ -48,6 +48,8 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   moderate (purple) and conservative (red) voters. Upvotes and downvotes on notes are those votes.
 - A note needs at least one source (a web link) before it can be public. The server checks that it is a link,
   not that the page supports the note. Notes that were public before this rule stay, marked as having no source.
+- A public note says "Edited" with the time once its words or sources change, even if it was private in between.
+  Changing its colour or locking its comments does not count.
 - Comments need no source and are anonymous too: people are "Reader 1", "Reader 2" within one note. Only the writer
   can edit a comment. The note's author can delete any comment on it, or lock them all. Limit: 20 per person per 10 minutes.
 - The inbox lists comments and upvotes on your notes. An open page checks every 2 minutes while someone is using it.

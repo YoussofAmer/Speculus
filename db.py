@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS annotations (
     updated_at   TEXT NOT NULL,
     sources      TEXT NOT NULL DEFAULT '[]',  -- JSON list of objects with a url and a title
     locked       INTEGER NOT NULL DEFAULT 0,  -- 1 when the author has closed the replies
+    published_at TEXT,                        -- when it first became public
+    edited_at    TEXT,                        -- the last change to its words or sources since then
     CHECK (end_offset > start_offset)
 );
 CREATE INDEX IF NOT EXISTS annotations_version ON annotations (version_id, start_offset);
@@ -186,7 +188,8 @@ def init():
             for table, column in (("annotations", "user_id INTEGER REFERENCES users (id)"), ("bills", "policy_area TEXT"),
                                   ("bill_versions", "sort_order INTEGER"),
                                   ("annotations", "sources TEXT NOT NULL DEFAULT '[]'"),
-                                  ("annotations", "locked INTEGER NOT NULL DEFAULT 0")):
+                                  ("annotations", "locked INTEGER NOT NULL DEFAULT 0"),
+                                  ("annotations", "published_at TEXT"), ("annotations", "edited_at TEXT")):
                 if column.split()[0] not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
@@ -210,6 +213,8 @@ def init():
         c.execute("ALTER TABLE bill_versions ADD COLUMN IF NOT EXISTS sort_order INTEGER")  # for older databases
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS sources TEXT NOT NULL DEFAULT '[]'")
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS locked INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS published_at TEXT")
+        c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS edited_at TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
 
 
@@ -427,7 +432,7 @@ def _annotation(r):
         "version": r["version_id"], "start": r["start_offset"], "end": r["end_offset"],
         "quote": r["quote"], "color": r["color"], "note": r["note"],
         "status": r["status"], "createdAt": r["created_at"],
-        "sources": json.loads(r["sources"]), "locked": bool(r["locked"]),
+        "sources": json.loads(r["sources"]), "locked": bool(r["locked"]), "editedAt": r["edited_at"],
         "votes": r["votes"], "comments": r["comments"],
     }
 
@@ -452,12 +457,17 @@ def public_annotations(version_id, viewer_id):
 
 
 def save_annotation(a, user_id):
-    """Creates the annotation, or updates what its author may change. False if it is someone else's.
+    """Creates the annotation, or updates what its author may change.
+
+    Returns when it was last edited, as {"editedAt": time or None}, or None if it is someone else's.
+    Only changes to the words or sources count, and only once the note has been public. Making it
+    private first does not hide an edit.
 
     Raises Refused for a public note without a source. Notes published before sources were
     required stay public, but their words cannot change until they have one.
     """
     bill = _bill(a["doc"]["congress"], a["doc"]["type"], a["doc"]["number"])
+    time_now = now()
     with connect() as c:
         if a["status"] == "published" and not a["sources"]:
             saved = c.execute("SELECT user_id, status, note, sources FROM annotations WHERE id = :id",
@@ -471,19 +481,26 @@ def save_annotation(a, user_id):
                   {**bill, "title": a["doc"]["title"], "now": now()})
         c.execute("INSERT INTO bill_versions (id, bill_id) VALUES (:id, :bill_id) ON CONFLICT DO NOTHING",
                   {"id": a["version"], "bill_id": _bill_id(c, bill["congress"], bill["type"], bill["number"])})
-        return c.execute("""
+        row = c.execute("""
             INSERT INTO annotations (id, user_id, status, version_id, start_offset, end_offset, quote, color, note,
-                                     sources, locked, created_at, updated_at)
+                                     sources, locked, published_at, created_at, updated_at)
             VALUES (:id, :user_id, :status, :version, :start, :end, :quote, :color, :note,
-                    :sources, :locked, :created, :now)
+                    :sources, :locked, :published, :created, :now)
             ON CONFLICT (id) DO UPDATE SET color = excluded.color, note = excluded.note,
                 sources = excluded.sources, locked = excluded.locked,
                 status = CASE annotations.status WHEN 'hidden' THEN 'hidden' ELSE excluded.status END,
+                published_at = COALESCE(annotations.published_at, excluded.published_at),
+                edited_at = CASE WHEN (annotations.published_at IS NOT NULL OR annotations.status = 'published')
+                                  AND (annotations.note <> excluded.note OR annotations.sources <> excluded.sources)
+                                 THEN excluded.updated_at ELSE annotations.edited_at END,
                 updated_at = excluded.updated_at
-            WHERE annotations.user_id = excluded.user_id""",
-                         {"user_id": user_id, "sources": json.dumps(a["sources"]), "locked": int(a["locked"]), "created": a["createdAt"], "now": now(),
+            WHERE annotations.user_id = excluded.user_id
+            RETURNING edited_at""",
+                         {"user_id": user_id, "sources": json.dumps(a["sources"]), "locked": int(a["locked"]), "created": a["createdAt"], "now": time_now,
+                          "published": time_now if a["status"] == "published" else None,
                           **{k: a[k] for k in ("id", "status", "version", "start", "end", "quote", "color", "note")}}
-                         ).rowcount > 0
+                         ).fetchone()
+        return row and {"editedAt": row["edited_at"]}
 
 
 def delete_annotation(annotation_id, user_id):
@@ -506,7 +523,7 @@ def comments(annotation_id, viewer_id):
         rows = c.execute("SELECT * FROM comments WHERE annotation_id = :id ORDER BY id", {"id": annotation_id}).fetchall()
         return {"locked": bool(note["locked"]), "comments": [
             {"id": r["id"], "speaker": r["speaker"], "text": r["text"], "mine": r["user_id"] == viewer_id,
-             "createdAt": r["created_at"], "edited": r["edited_at"] is not None} for r in rows]}
+             "createdAt": r["created_at"], "editedAt": r["edited_at"]} for r in rows]}
 
 
 def _open_note(c, annotation_id):

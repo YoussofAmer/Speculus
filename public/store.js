@@ -5,7 +5,7 @@
 //               start, end, quote, color: "red" | "blue", note,
 //               status: "draft" | "published" | "hidden", createdAt,
 //               sources: [{url, title}], locked }
-// The server adds votes (up minus down) and comments (how many), and ignores changes to them.
+// The server adds votes (up minus down), comments (how many) and editedAt (null if unchanged since it was public), and ignores changes to them.
 // Other people's public annotations also have score: {blue, purple, red} and myVote,
 // and never say who wrote them.
 // start/end are character offsets into that version's text.
@@ -22,6 +22,7 @@ const unsaved = new Set(); // ids to send; an id missing from items means "delet
 let sending = null;
 let timer;
 let failing = false;
+let editListener = () => {};
 const tabs = new BroadcastChannel("congress-reader:annotations");
 
 async function request(url, options) {
@@ -60,7 +61,12 @@ async function flush() {
       unsaved.delete(id);
       sending = id;
       try {
-        await send(id);
+        const { editedAt } = await send(id);
+        const item = items.find((a) => a.id === id);
+        if (item && editedAt) {
+          item.editedAt = editedAt;
+          editListener(item);
+        }
       } catch (error) {
         if (!error.rejected) unsaved.add(id);
         throw error;
@@ -175,6 +181,11 @@ export function update(id, changes) {
 export function remove(id) {
   items = items.filter((a) => a.id !== id);
   changed(id);
+}
+
+/** Calls back with one of your notes after the server has marked it as edited. */
+export function onEdited(callback) {
+  editListener = callback;
 }
 
 // Keep other open tabs in step.

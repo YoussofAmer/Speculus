@@ -593,9 +593,11 @@ class Handler(SimpleHTTPRequestHandler):
             return {"score": score, "myVote": value}
         if self.command == "DELETE":
             db.delete_annotation(match[2], user_id)
-        elif not db.save_annotation(check_annotation(self.read_json(), match[2]), user_id):
+            return {"ok": True}
+        saved = db.save_annotation(check_annotation(self.read_json(), match[2]), user_id)
+        if not saved:
             raise ApiError(403, "This annotation belongs to someone else.")
-        return {"ok": True}
+        return {"ok": True, **saved}
 
     def write_comment(self, annotation_id, comment_id):
         if (self.command == "POST") != (comment_id is None):

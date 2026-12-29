@@ -238,6 +238,8 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 .note { margin: 8px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 #annotations .detail, #inbox .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.edited:empty { display: none; }
+.edited { font-style: italic; }
 .votes { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
 .votes button { min-width: 34px; padding: 2px 8px; background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
 .votes button:hover { color: var(--ink); border-color: var(--muted); }
