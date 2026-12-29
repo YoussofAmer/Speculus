@@ -34,6 +34,10 @@
           <option value="sres">Senate simple res.</option>
         </select>
       </div>
+      <details id="legend">
+        <summary>Colour legend: bill status</summary>
+        <ul id="legend-list"></ul>
+      </details>
     </header>
     <div class="scroll">
       <div id="bills"></div>
@@ -55,6 +59,7 @@
         <button type="button" id="experts" aria-pressed="true" hidden>What do experts say?</button>
       </div>
       <h1 id="doc-title"></h1>
+      <p id="doc-stage" role="status" hidden></p>
     </header>
     <div class="scroll" id="doc-scroll" tabindex="0" aria-label="Document text">
       <p id="doc-status" class="status" role="status">Choose a document from the list to read it here.</p>

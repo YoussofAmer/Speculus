@@ -103,6 +103,27 @@ select, input, textarea, .status button, #more {
 .bill-action { -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; }
 #more { display: block; flex: none; align-self: flex-start; margin: 0 16px 16px; }
 
+/* Bill status. The names match STATUSES in app.js. Red, blue, purple and amber already mean something else. */
+.tag { justify-self: start; display: inline-block; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; font-size: 12.5px; font-weight: 650; line-height: 1.6; white-space: nowrap; }
+.tag.pending { padding: 0; color: var(--muted); font-weight: 400; }
+.tag.introduced { background: light-dark(#dfe2e0, #3d4345); color: light-dark(#33393b, #e6e7e5); }
+.tag.waiting { background: light-dark(#e6dccb, #4a3f2e); color: light-dark(#5a4320, #ecdcc0); }
+.tag.house, .tag.senate { background: light-dark(#c9ecea, #12474a); color: light-dark(#0a4f52, #b5efec); }
+.tag.both { background: light-dark(#0b6b70, #58c9cb); color: light-dark(#ffffff, #0c2526); }
+.tag.law { background: light-dark(#1c7038, #6fd08c); color: light-dark(#ffffff, #0d2615); }
+.tag.adopted { background: light-dark(#d3efd9, #1d4a2b); color: light-dark(#17582c, #bdf0ca); }
+.tag.vetoed { background: light-dark(#ad4a00, #ff9d52); color: light-dark(#ffffff, #2e1500); }
+.tag.failed { background: light-dark(#1b1e20, #e6e7e5); color: light-dark(#ffffff, #1b1e20); }
+.tag.expired { border: 1px dashed var(--muted); color: var(--muted); }
+#legend { margin-top: 10px; font-size: 13px; }
+#legend summary { font-weight: 650; cursor: pointer; }
+#legend ul { max-height: 40vh; overflow: auto; list-style: none; }
+#legend li { padding: 6px 0 0; }
+#legend .tag { margin-right: 6px; }
+#doc-stage { margin-top: 6px; font-size: 14px; }
+#doc-stage .tag { margin-right: 8px; }
+#doc-stage .detail { color: var(--muted); }
+
 /* Reader */
 .reader { background: var(--reading); }
 .doc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }

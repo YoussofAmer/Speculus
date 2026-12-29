@@ -6,6 +6,7 @@ GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
 GET /api/search?q=clean+air&type=hr                 -> bills from every Congress, by name or number
 GET /api/suggest?q=clean+wa                         -> ways to finish what is being typed
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
+GET /api/status/119/hr/1                            -> how far a bill got: introduced, passed, vetoed...
 GET /api/sources/119/hr/1                           -> committee reports and other official sources about a bill
 GET /api/me                                         -> the logged-in user, or null
 POST /api/signup, /api/login, /api/logout, /api/delete-account
@@ -35,6 +36,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 import auth
+import bill_status
 import categories
 import db
 import sources
@@ -134,6 +136,7 @@ def list_bills(query):
     for bill in bills:
         bill["category"] = categories.categorize(bill["title"], bill["action"].get("text") or "",
                                                  official.get((bill["type"], int(bill["number"]))))
+        bill["status"] = bill_status.from_latest(bill["action"], bill["type"], congress, current_congress())
     return {
         "total": data.get("pagination", {}).get("count", 0),
         "nextOffset": int(offset) + PAGE_SIZE,
@@ -158,7 +161,8 @@ def govinfo_search(query):
 
 
 def current_congress():
-    return (time.gmtime().tm_year - 1789) // 2 + 1
+    now = time.gmtime()  # a Congress ends on January 3
+    return (now.tm_year - (now[1:3] < (1, 3)) - 1789) // 2 + 1
 
 
 def plain_words(text):
@@ -268,7 +272,18 @@ def search_bills(query):
     for bill in bills:
         if not bill_type or bill["type"] == bill_type:
             best.setdefault((int(bill["congress"]), bill["type"], int(bill["number"])), bill)
+    for bill in best.values():  # the page looks up the ones that this leaves out
+        bill["status"] = bill_status.from_latest(bill["action"], bill["type"], bill["congress"], current_congress())
     return {"bills": list(best.values())[:MAX_RESULTS], "more": len(best) > MAX_RESULTS}
+
+
+def get_status(congress, bill_type, number):
+    path = f"bill/{congress}/{bill_type}/{number}/actions"
+    data = congress_api(path, limit=250)
+    actions = data.get("actions", [])
+    for offset in range(250, min(data.get("pagination", {}).get("count", 0), 1000), 250):
+        actions += congress_api(path, limit=250, offset=offset).get("actions", [])
+    return bill_status.from_actions(actions, bill_type, congress, current_congress())
 
 
 def text_versions(data):
@@ -479,6 +494,9 @@ class Handler(SimpleHTTPRequestHandler):
         about = re.fullmatch(r"/api/sources/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
         if about and about[2] in BILL_TYPES:
             return get_sources(*about.groups())
+        status = re.fullmatch(r"/api/status/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
+        if status and status[2] in BILL_TYPES:
+            return get_status(*status.groups())
         if url.path == "/api/bills":
             return list_bills(query)
         if url.path == "/api/search":

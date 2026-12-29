@@ -8,7 +8,21 @@ const TYPE_LABELS = {
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
 
-const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, sources: null, experts: true, doc: null, openKey: null, scope: "document", activeId: null };
+// How far a bill got: [tag, colour, what that means]. bill_status.py decides which one applies.
+const STATUSES = {
+  introduced: ["Introduced", "Grey", "Proposed, and usually sent to a committee. No chamber has passed it."],
+  waiting: ["Awaiting a vote", "Tan", "Approved by a committee or placed on a calendar, but no chamber has passed it."],
+  house: ["Passed House", "Light teal", "The House passed it. The Senate has not."],
+  senate: ["Passed Senate", "Light teal", "The Senate passed it. The House has not."],
+  both: ["Passed both chambers", "Dark teal", "The House and Senate both passed it. It is not a law yet; they may still have to agree on one text, or the President has to act."],
+  law: ["Became law", "Dark green", "Signed by the President, or enacted without a signature or over a veto."],
+  adopted: ["Adopted", "Light green", "A resolution that was agreed to. This kind does not go to the President or become law."],
+  vetoed: ["Vetoed", "Orange", "The President rejected it, and Congress has not overridden the veto."],
+  failed: ["Failed", "Black", "It was voted down."],
+  expired: ["Expired", "Dashed outline", "Its Congress ended before it was finished. It would have to be introduced again."],
+};
+
+const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, statuses: new Map(), sources: null, experts: true, doc: null, openKey: null, scope: "document", activeId: null };
 let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
 let searchRequest = 0;
@@ -156,15 +170,82 @@ function section(level, name, count, ...children) {
 }
 
 function billList(bills, showCongress = false) {
-  return el("ul", {}, ...bills.map((bill) => {
+  const list = el("ul", {}, ...bills.map((bill) => {
     const button = el("button", { type: "button" },
       el("span", { className: "bill-label", textContent: label(bill) + (showCongress ? ` · ${congressName(bill.congress)}` : "") }),
+      statusTag(bill),
       el("span", { className: "bill-title", textContent: bill.title }),
       el("span", { className: "bill-action", textContent: [bill.action.actionDate, bill.action.text].filter(Boolean).join(" · ") }));
     button.dataset.key = docKey(bill);
     button.addEventListener("click", () => openDocument(bill));
     return el("li", {}, button);
   }));
+  for (const tag of list.querySelectorAll(".pending")) tagObserver.observe(tag);
+  return list;
+}
+
+/** The list knows most statuses from the wording of the latest action. The rest are looked up once they are in view. */
+function statusTag(bill) {
+  const tag = el("span");
+  tag.dataset.status = docKey(bill);
+  drawTag(tag, state.statuses.get(docKey(bill)) ?? bill.status);
+  return tag;
+}
+
+function drawTag(tag, status) {
+  const [name, , meaning] = STATUSES[status?.name] ?? ["Checking status…", "", ""];
+  tag.className = `tag ${status?.name ?? "pending"}`;
+  tag.textContent = name;
+  tag.title = meaning;
+}
+
+const lookups = new Map(); // key -> promise, so that a bill is only looked up once
+let lookupsRunning = 0;
+const lookupsWaiting = [];
+
+function lookUpStatus(key) {
+  if (!lookups.has(key)) {
+    lookups.set(key, (async () => {
+      if (lookupsRunning >= 6) await new Promise((next) => lookupsWaiting.push(next));
+      lookupsRunning++;
+      try {
+        const status = await getJson(`/api/status/${key}`);
+        state.statuses.set(key, status);
+        for (const tag of document.querySelectorAll(`[data-status="${key}"]`)) drawTag(tag, status);
+        return status;
+      } catch {
+        lookups.delete(key); // try again when it is next shown
+        for (const tag of document.querySelectorAll(`.pending[data-status="${key}"]`)) tag.textContent = "Status unavailable";
+        return null;
+      } finally {
+        lookupsRunning--;
+        lookupsWaiting.shift()?.();
+      }
+    })());
+  }
+  return lookups.get(key);
+}
+
+const tagObserver = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    tagObserver.unobserve(target);
+    lookUpStatus(target.dataset.status);
+  }
+});
+
+/** The open document's status, its colour and the action that decided it. */
+async function showStage(request) {
+  const status = await lookUpStatus(docKey(state.doc));
+  if (request !== docRequest || !status) return;
+  const [, color, meaning] = STATUSES[status.name];
+  const tag = el("span");
+  drawTag(tag, status);
+  const reached = status.reached && status.reached !== "introduced" ? ` It got as far as “${STATUSES[status.reached][0]}”.` : "";
+  const because = [status.date, status.text].filter(Boolean).join(": ");
+  $("doc-stage").replaceChildren(tag, `${color}: ${meaning}${reached} `,
+    el("span", { className: "detail", textContent: because && `(${because.length > 180 ? because.slice(0, 180) + "…" : because})` }));
+  $("doc-stage").hidden = false;
 }
 
 function markOpenBill() {
@@ -178,7 +259,7 @@ async function openDocument(bill, version, focusId) {
   state.doc = null;
   state.sources = null;
   hideExpert();
-  $("studies").hidden = $("experts").hidden = true;
+  $("studies").hidden = $("experts").hidden = $("doc-stage").hidden = true;
   state.openKey = docKey(bill);
   state.activeId = focusId ?? null;
   markOpenBill();
@@ -196,6 +277,7 @@ async function openDocument(bill, version, focusId) {
     try { localStorage.setItem(LAST_KEY, JSON.stringify({ congress: doc.congress, type: doc.type, number: doc.number, version: doc.version })); } catch {}
     showDocument();
     if (focusId) revealHighlight(focusId);
+    showStage(request);
     loadPublicNotes(request);
     loadSources(request);
   } catch (error) {
@@ -645,6 +727,9 @@ for (const button of document.querySelectorAll("[data-scope]")) {
 store.onExternalChange(() => { renderHighlights(); renderAnnotations(); });
 
 // ---------- Start ----------
+
+$("legend-list").append(...Object.entries(STATUSES).map(([name, [text, color, meaning]]) =>
+  el("li", {}, el("span", { className: `tag ${name}`, textContent: text }), `${color}. ${meaning}`)));
 
 // Before January 3 of an odd year, the previous Congress is still sitting.
 const today = new Date();
