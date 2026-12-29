@@ -531,7 +531,7 @@ const when = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", 
 
 /** Three totals, one per party: votes for minus votes against from that party's users. */
 function scoreView(score) {
-  const names = { blue: "Left", purple: "Moderate", red: "Conservative" };
+  const names = { blue: "Left-wing", purple: "Moderate", red: "Right-wing" };
   const view = el("span", { className: "score", title: "Trust score: votes for minus votes against, by the voters' party" });
   for (const [color, name] of Object.entries(names)) {
     view.append(el("span", { className: color }, `${name} `, el("b", { textContent: signed(score[color]) })));

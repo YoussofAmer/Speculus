@@ -46,8 +46,8 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   your notes. With `DATABASE_URL` set, everything is stored in that PostgreSQL database instead.
   That needs the driver in `requirements.txt`; if you installed it in `.venv`, start with `.venv/bin/python server.py`.
 - Notes are private until their author makes them public. Public notes never name the author; they show
-  only the author's trust score: votes for minus votes against, totalled separately for left (blue),
-  moderate (purple) and conservative (red) voters. Upvotes and downvotes on notes are those votes.
+  only the author's trust score: votes for minus votes against, totalled separately for left-wing (blue),
+  moderate (purple) and right-wing (red) voters. Upvotes and downvotes on notes are those votes.
 - Each browser can make one account. A random cookie tells browsers apart, so a private window or cleared cookies get
   around it. Deleting an account frees the browser, unless the account was suspended.
 - Logins and requests that may ask Congress.gov are limited per browser, with a higher limit per network so that a class can
