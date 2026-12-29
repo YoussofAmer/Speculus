@@ -106,6 +106,8 @@ select, input, textarea, .status button, #more {
 .doc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }
 .doc-line select { max-width: 100%; }
 .doc-line a { color: inherit; }
+#folds button { padding: 0; background: none; border: 0; text-decoration: underline; }
+#folds button + button { margin-left: 12px; }
 h1 {
   margin-top: 6px;
   font-size: 20px;
@@ -149,6 +151,16 @@ h1 {
   text-align: left;
   text-indent: 0;
 }
+/* Headings close and open. The arrow sits in the margin, on the heading's first line. */
+#doc-text [data-fold] { position: relative; }
+#doc-text .fold { position: absolute; left: -22px; width: 20px; height: 1.5em; padding: 0; background: none; border: 0; color: var(--muted); font: inherit; line-height: 1.5; text-indent: 0; text-align: center; }
+#doc-text .fold::before { content: "▾"; }
+#doc-text .closed > .fold::before { content: "▸"; }
+#doc-text .major > .fold { left: 6px; }
+#doc-text [data-label]:not(.section) > .fold { top: 0; height: 20px; font-size: 13px; }
+#doc-text .section[data-fold], #doc-text .major[data-fold], #doc-text .minor[data-fold], #doc-text .headed > .head { cursor: pointer; }
+#doc-text .section[data-fold]:hover, #doc-text .major[data-fold]:hover, #doc-text .minor[data-fold]:hover, #doc-text .headed[data-fold] > .head:hover { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 4px; }
+#doc-text .closed > .body { display: none; }
 #doc-text .contents { margin-top: 0; margin-bottom: .2em; line-height: 1.5; }
 #doc-text .contents:is(.major, .minor) { margin: .8em 0 .3em; padding: 0; background: none; font-size: 1em; text-align: left; }
 #doc-text .rule { height: 1px; margin: 1.2em 0; overflow: hidden; background: var(--line); color: transparent; }

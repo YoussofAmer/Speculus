@@ -13,6 +13,7 @@ const CLAUSE = /^\s*[`']*\(/; // (a), (1), ...
 // "(b) Findings.--Congress finds": a short heading that runs into its paragraph.
 const RUN_IN = /^\s*[`']*(?:\(\w+\)\s*)+[A-Z](?:(?!\.--)[^;:]){1,200}?\.(?=--)/;
 const CONTENTS_LINE = /^\s*Sec\. \w+\./;
+const DEPTHS = ["division", "title", "subtitle", "chapter", "subchapter", "part", "subpart", "section"]; // outermost first
 const RANKS = { division: "major", title: "major", subtitle: "minor", chapter: "minor", subchapter: "minor", part: "minor", subpart: "minor" };
 
 // What a section is for, judged by the words in its official heading.
@@ -79,7 +80,8 @@ function findTables(lines) {
  * dashes after a run-in heading. Some blocks also have:
  *   head: [start, end] of a run-in heading; label: what the part is for, in plain words;
  *   rank: "major" | "minor" for titles and subtitles; contents: in the table of contents;
- *   quoted: a heading that the bill inserts into another law
+ *   quoted: a heading that the bill inserts into another law;
+ *   foldEnd: closing this heading hides the blocks after it, up to but not including this index
  */
 export function blocks(text) {
   const lines = text.split("\n");
@@ -128,6 +130,7 @@ export function blocks(text) {
     i = j;
   }
   describe(text, result);
+  addFolds(text, result);
   return result;
 }
 
@@ -152,7 +155,7 @@ function describe(text, result) {
       sections.push(i);
     } else if (block.kind === "centre") {
       const word = HEADING.exec(own)?.[1].toLowerCase();
-      if (word) block.rank = RANKS[word];
+      if (word) Object.assign(block, { rank: RANKS[word], depth: DEPTHS.indexOf(word) });
     } else if (block.kind === "para") {
       if (CONTENTS_LINE.test(own)) contents.push(i);
       const head = RUN_IN.exec(own)?.[0];
@@ -182,4 +185,35 @@ function describe(text, result) {
   mark(opening.find((b) => /^\s*Whereas\b/.test(read(b))), "Reasons given");
   mark(opening.find((b) => /^\s*Be it enacted\b/.test(read(b))), "The legal text starts here");
   mark(opening.find((b) => /^\s*(Be it )?Resolved\b/i.test(read(b))), "What it declares");
+}
+
+/** Works out what each heading contains, so that it can be closed. */
+function addFolds(text, result) {
+  const SECTION_DEPTH = DEPTHS.indexOf("section");
+  const PARA_DEPTH = SECTION_DEPTH + 1; // paragraphs go deeper with their indent
+  const open = [];
+  const ends = (heading, block) => {
+    if (block.contents) return false;
+    if (block.fold) {
+      if (block.depth < PARA_DEPTH) return block.depth <= heading.depth;
+    } else if (block.rank || block.kind === "section") { // inserted into another law
+      return heading.quoted && heading.depth >= PARA_DEPTH;
+    }
+    if (block.kind !== "para" || heading.depth < PARA_DEPTH) return false;
+    if (heading.quoted !== block.quoted) return heading.quoted; // a quoted passage belongs to what introduces it
+    return PARA_DEPTH + block.level <= heading.depth;
+  };
+  result.forEach((block, i) => {
+    if (block.head) block.depth = PARA_DEPTH + block.level;
+    else if (!block.rank && (block.kind === "section" || block.label)) block.depth = SECTION_DEPTH;
+    block.fold = !block.contents && (block.head || (!block.quoted && block.depth !== undefined));
+    while (open.length && ends(open.at(-1), block)) open.pop().foldEnd = i;
+    if (block.fold) open.push(block);
+  });
+  for (const block of open) block.foldEnd = result.length;
+  result.forEach((block, i) => { // a heading with nothing under it has nothing to close
+    const own = block.head ? text.slice(block.head[1] + 2, block.end).trim() : block.kind !== "section" && !block.rank;
+    if (block.fold && block.foldEnd === i + 1 && !own) delete block.foldEnd;
+    delete block.fold;
+  });
 }

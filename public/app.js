@@ -1,5 +1,5 @@
 import * as store from "./store.js";
-import { marksFor, render, selectionOffsets } from "./highlights.js";
+import { foldAll, hasFolds, marksFor, render, selectionOffsets, toggleFold, unfoldHighlight } from "./highlights.js";
 
 const $ = (id) => document.getElementById(id);
 const LAST_KEY = "congress-reader:last";
@@ -226,6 +226,7 @@ function showDocument() {
   $("doc-status").textContent = doc.text ? "" : "Congress.gov has not published the text of this document yet.";
   $("doc-scroll").scrollTop = 0;
   renderHighlights();
+  $("folds").hidden = !hasFolds($("doc-text"));
   renderAnnotations();
 }
 
@@ -246,6 +247,7 @@ function revealHighlight(id) {
   state.activeId = id;
   markActive();
   showPane("reader");
+  unfoldHighlight($("doc-text"), id);
   marksFor($("doc-text"), id)[0]?.scrollIntoView({ block: "center" });
 }
 
@@ -504,12 +506,16 @@ document.addEventListener("keydown", (e) => {
   }
 });
 $("doc-text").addEventListener("click", (e) => {
+  if (e.target.closest(".fold")) return toggleFold($("doc-text"), e.target);
+  if (!getSelection().isCollapsed) return; // selecting text to highlight, not clicking
   const mark = e.target.closest("mark");
-  if (!mark || !getSelection().isCollapsed) return;
+  if (!mark) return toggleFold($("doc-text"), e.target);
   state.activeId = mark.dataset.ids.split(" ")[0];
   markActive();
   focusNote(state.activeId);
 });
+$("close-all").addEventListener("click", () => foldAll($("doc-text"), true, $("doc-scroll")));
+$("open-all").addEventListener("click", () => foldAll($("doc-text"), false, $("doc-scroll")));
 for (const button of document.querySelectorAll("[data-show]")) {
   button.addEventListener("click", () => showPane(button.dataset.show));
 }
