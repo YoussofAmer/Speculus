@@ -70,7 +70,11 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 MAX_DETAILS = 500  # characters in a report
 REPORT_REASONS = {"abuse", "threat", "private", "false", "spam", "other"}  # app.js has their names
-SIGNUPS_PER_DAY = 5  # per network address, when public
+SIGNUPS_PER_DAY = 100  # per network address, when public; a class shares one, and each browser can make one account
+# For each kind of request: how many per browser, how many per network, and in how many seconds.
+LIMITS = {"login": (30, 300, 900), "lookup": (300, 1000, 300)}
+LOOKUPS = ("/api/bills", "/api/search", "/api/suggest", "/api/document/", "/api/sources/", "/api/status/")  # may ask Congress.gov
+DEVICE_DAYS = 400  # the longest that browsers allow
 _random_salt = secrets.token_hex()
 
 
@@ -552,7 +556,7 @@ class Handler(SimpleHTTPRequestHandler):
     do_DELETE = do_POST = do_PUT
 
     def answer(self, action, url):
-        self.new_cookie = None
+        self.new_cookies = []
         try:
             status, data = 200, action(url)
         except ApiError as error:
@@ -565,6 +569,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(status, data)
 
     def api_get(self, url):
+        if url.path.startswith(LOOKUPS):
+            self.limit("lookup")
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         match = re.fullmatch(r"/api/document/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
         about = re.fullmatch(r"/api/sources/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
@@ -599,6 +605,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.require_moderator()
             return db.moderation()
         if url.path == "/api/me":
+            self.device()
             user = self.user()
             return {"user": user and {"username": user["username"], "party": user["party"],
                                       "moderator": bool(user["is_moderator"]),
@@ -736,32 +743,60 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ApiError(409, "That username is taken.")
         else:
             user_id = self.check_login(username, password)
+            db.remember_device(self.device(), user_id)
         token = auth.new_token()
         db.create_session(auth.token_hash(token), user_id, auth.SESSION_DAYS)
         self.set_cookie(token, auth.SESSION_DAYS * 86400)
         return {"ok": True}
 
-    def set_cookie(self, token, seconds):
+    def set_cookie(self, token, seconds, name="session"):
         secure = "; Secure" if is_public() else ""
-        self.new_cookie = f"session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}"
+        self.new_cookies.append(f"{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{secure}")
 
     def check_login(self, username, password):
         """Returns the user's id, and raises ApiError if the password is wrong."""
-        if auth.too_many_failures(username):
+        self.limit("login")
+        if not auth.start_attempt(username):
             raise ApiError(429, "Too many failed attempts. Try again in 15 minutes.")
         found = db.find_login(username)
         if not auth.check_password(password, found and found["password_hash"]) or not found:
-            auth.record_failure(username)
             raise ApiError(403, "Wrong username or password.")
         auth.clear_failures(username)
         return found["id"]
 
+    def device(self):
+        """The hash of a random cookie that tells browsers apart, made on the first visit.
+
+        It is not proof: a private window or cleared cookies look like a new browser.
+        """
+        match = re.search(r"(?:^|;\s*)device=([\w-]{43})(?:;|$)", self.headers.get("Cookie", ""))
+        token = match[1] if match else auth.new_token()
+        self.set_cookie(token, DEVICE_DAYS * 86400, "device")  # also renews it
+        return auth.token_hash(token)
+
+    def limit(self, kind):
+        per_browser, per_network, seconds = LIMITS[kind]
+        match = re.search(r"(?:^|;\s*)device=([\w-]{43})(?:;|$)", self.headers.get("Cookie", ""))
+        network = self.network()
+        # Without a cookie, everyone on the network counts as one browser.
+        if not auth.allow(kind, match[1] if match else f"no cookie {network}", per_browser, seconds) \
+                or network and not auth.allow(f"{kind} network", network, per_network, seconds):
+            raise ApiError(429, "Too many requests. Wait a few minutes and try again.")
+
+    def network(self):
+        """The visitor's network address, or None if the host does not tell."""
+        if is_public():
+            return self.address_hash() if self.headers.get("CF-Connecting-IP") else None
+        return self.client_address[0]
+
     def create_user(self, username, password, party):
+        device = self.device()
+        db.check_device(device)
         address = self.address_hash() if is_public() else None
         try:
             if address and db.signups_today(address) >= SIGNUPS_PER_DAY:  # before the slow password hash
                 raise db.TooManySignups
-            return db.create_user(username, auth.hash_password(password), party, address, SIGNUPS_PER_DAY)
+            return db.create_user(username, auth.hash_password(password), party, device, address, SIGNUPS_PER_DAY)
         except db.TooManySignups:
             raise ApiError(429, "Too many accounts were created from your network today. Try again tomorrow.")
 
@@ -834,8 +869,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        if self.new_cookie:
-            self.send_header("Set-Cookie", self.new_cookie)
+        for cookie in self.new_cookies:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -850,13 +885,17 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # the default of 5 drops connections when a class opens the site at once
+
+
 if __name__ == "__main__":
     load_env()
     if is_public() and not os.environ.get("DATABASE_URL"):
         sys.exit("PUBLIC=1 needs DATABASE_URL. Hosts like Render erase local files, so accounts and notes would be lost.")
     db.init()
     port = int(os.environ.get("PORT", 8000))
-    server = ThreadingHTTPServer(("0.0.0.0" if is_public() else "127.0.0.1", port), partial(Handler, directory=str(ROOT / "public")))
+    server = Server(("0.0.0.0" if is_public() else "127.0.0.1", port), partial(Handler, directory=str(ROOT / "public")))
     print(f"Speculus: http://localhost:{port}", flush=True)
     try:
         server.serve_forever()

@@ -48,6 +48,10 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left (blue),
   moderate (purple) and conservative (red) voters. Upvotes and downvotes on notes are those votes.
+- Each browser can make one account. A random cookie tells browsers apart, so a private window or cleared cookies get
+  around it. Deleting an account frees the browser, unless the account was suspended.
+- Logins and requests that may ask Congress.gov are limited per browser, with a higher limit per network so that a class can
+  use the site together (`LIMITS` in `server.py`). The counts are kept in memory and start again with the server.
 - Limits: 20,000 characters per note, 10,000 per highlight, 2,000 notes per account. Notes can only be added to bills whose
   text this server has downloaded itself.
 - A note needs at least one source (a web link) before it can be public. The server checks that it is a link,
@@ -66,7 +70,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   until it is lifted. Nothing is automatic. A suspended person can read, keep private notes and delete things, but not
   publish, comment, vote or report. Someone can still get around it by making another account.
 - The inbox lists comments and upvotes on your notes. An open page checks every 2 minutes while someone is using it.
-- `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 5 new accounts per
+- `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 100 new accounts per
   network address per day. There is no password reset yet.
 - Annotations belong to one text version of a bill, because positions differ between versions.
 - The Congress.gov API has no title search, so the search box uses GovInfo's search (same API key) plus bills already saved

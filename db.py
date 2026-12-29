@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS signups (
 );
 CREATE INDEX IF NOT EXISTS signups_address ON signups (address_hash, created_at);
 
+-- Browsers that made an account or logged in to one. Each can make one account. Deleting the
+-- account frees them, except that a suspension keeps them blocked until it would have ended.
+CREATE TABLE IF NOT EXISTS devices (
+    token_hash    TEXT PRIMARY KEY,
+    user_id       INTEGER REFERENCES users (id) ON DELETE CASCADE,
+    blocked_until TEXT
+);
+CREATE INDEX IF NOT EXISTS devices_user ON devices (user_id);
+
 CREATE TABLE IF NOT EXISTS bills (
     id                 {identity},
     congress           INTEGER NOT NULL,
@@ -173,6 +182,7 @@ NOTES_PER_ACCOUNT = 2000
 COMMENTS_PER_WINDOW = 20  # per person
 COMMENT_WINDOW = 600  # seconds
 REPORTS_PER_DAY = 30  # per person
+DEVICE_USED = "This browser already has an account. Log in instead."
 NO_END = "9999-12-31T00:00:00.000Z"
 Errors = (sqlite3.Error,)  # what callers should catch; init() adds PostgreSQL's
 _pool = None
@@ -277,8 +287,31 @@ def signups_today(address_hash):
                          {"address": address_hash, "since": int(time.time()) - DAY}).fetchone()["n"]
 
 
-def create_user(username, password_hash, party, address_hash=None, daily_limit=0):
-    """Returns the new user's id, or None if the name is taken.
+def _claim_device(c, device_hash, user_id):
+    """Ties a browser to an account. False if it already belongs to one."""
+    return c.execute("INSERT INTO devices (token_hash, user_id) VALUES (:device, :user) ON CONFLICT DO NOTHING",
+                     {"device": device_hash, "user": user_id}).rowcount > 0
+
+
+def remember_device(device_hash, user_id):
+    with connect() as c:
+        _claim_device(c, device_hash, user_id)
+
+
+def check_device(device_hash):
+    """Raises Refused if this browser cannot make an account."""
+    with connect() as c:
+        c.execute("DELETE FROM devices WHERE token_hash = :device AND blocked_until <= :now",
+                  {"device": device_hash, "now": now()})
+        found = c.execute("SELECT user_id FROM devices WHERE token_hash = :device", {"device": device_hash}).fetchone()
+    if found and found["user_id"]:
+        raise Refused(DEVICE_USED)
+    if found:
+        raise Refused("This browser can't make a new account, because its last one was suspended.")
+
+
+def create_user(username, password_hash, party, device_hash, address_hash=None, daily_limit=0):
+    """Returns the new user's id, or None if the name is taken. Call check_device first.
 
     With an address_hash, raises TooManySignups once daily_limit accounts were made from it.
     """
@@ -297,6 +330,8 @@ def create_user(username, password_hash, party, address_hash=None, daily_limit=0
                         {"username": username, "password_hash": password_hash, "party": party, "now": now()}).fetchone()
         if row is None:
             return None
+        if not _claim_device(c, device_hash, row["id"]):  # two sign-ups at once; this undoes the second
+            raise Refused(DEVICE_USED)
         if address_hash:
             c.execute("INSERT INTO signups (address_hash, created_at) VALUES (:address, :now)",
                       {"address": address_hash, "now": int(time.time())})
@@ -309,6 +344,9 @@ def create_user(username, password_hash, party, address_hash=None, daily_limit=0
 def delete_user(user_id):
     """Removes the account and everything tied to it: notes, replies, sessions, votes cast and votes received."""
     with connect() as c:
+        end = _suspended_until(c, user_id)
+        if end:
+            c.execute("UPDATE devices SET user_id = NULL, blocked_until = :end WHERE user_id = :id", {"end": end, "id": user_id})
         c.execute("DELETE FROM annotations WHERE user_id = :id", {"id": user_id})
         c.execute("DELETE FROM users WHERE id = :id", {"id": user_id})  # sessions, votes, replies and notifications follow
 

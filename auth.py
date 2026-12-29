@@ -42,19 +42,39 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def too_many_failures(username):
-    cutoff = time.time() - FAILURE_WINDOW
+def start_attempt(username):
+    """Counts one attempt to log in, before its password is checked, so that many at once are limited too.
+
+    False if there were too many. A successful login clears the count.
+    """
+    now = time.time()
     with _lock:
         for name in list(_failures):
-            _failures[name] = [t for t in _failures[name] if t > cutoff]
+            _failures[name] = [t for t in _failures[name] if t > now - FAILURE_WINDOW]
             if not _failures[name]:
                 del _failures[name]
-        return len(_failures.get(username.lower(), [])) >= MAX_FAILURES
+        recent = _failures.setdefault(username.lower(), [])
+        if len(recent) >= MAX_FAILURES:
+            return False
+        recent.append(now)
+        return True
 
 
-def record_failure(username):
+_counts = {}  # (what, who) -> [when the period began, how many]
+
+
+def allow(what, who, limit, seconds):
+    """Counts one use of something by someone. False if that is over the limit for this period."""
+    now = time.time()
     with _lock:
-        _failures.setdefault(username.lower(), []).append(time.time())
+        if len(_counts) > 50_000:
+            for key in [k for k, (began, _) in _counts.items() if now - began > 900]:
+                del _counts[key]
+        count = _counts.setdefault((what, who), [now, 0])
+        if now - count[0] > seconds:
+            count[:] = [now, 0]
+        count[1] += 1
+        return count[1] <= limit
 
 
 def clear_failures(username):
