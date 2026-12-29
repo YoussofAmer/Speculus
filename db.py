@@ -114,7 +114,7 @@ class _Postgres:
 
     @staticmethod
     def _sql(sql):
-        return re.sub(r":([a-z_]+)", r"%(\1)s", sql)
+        return re.sub(r":([a-z_][a-z0-9_]*)", r"%(\1)s", sql)
 
     def execute(self, sql, params=None):
         return self.connection.execute(self._sql(sql) if params else sql, params)
