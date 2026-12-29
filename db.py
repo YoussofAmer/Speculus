@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS annotations (
     start_offset INTEGER NOT NULL CHECK (start_offset >= 0),
     end_offset   INTEGER NOT NULL,
     quote        TEXT NOT NULL,
-    color        TEXT NOT NULL CHECK (color IN ('red', 'blue')),
+    color        TEXT NOT NULL CHECK (color IN ('red', 'blue')),  -- no longer used: highlights have one neutral colour
     note         TEXT NOT NULL DEFAULT '',
     status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'hidden')),
     created_at   TEXT NOT NULL,
@@ -529,6 +529,9 @@ def get_text(version_id):
 
 _ANNOTATIONS = """
     SELECT a.*, b.congress, b.type, b.number, b.title,
+        """ + "".join(f"""(SELECT count(*) FROM votes x JOIN users u ON u.id = x.voter_id
+            WHERE x.annotation_id = a.id AND x.value = 1 AND u.party = '{party}') AS up_{color},
+        """ for party, color in PARTIES.items()) + """
         (SELECT COALESCE(SUM(value), 0) FROM votes WHERE annotation_id = a.id) AS votes,
         (SELECT count(*) FROM comments WHERE annotation_id = a.id) AS comments
     FROM annotations a
@@ -541,10 +544,11 @@ def _annotation(r):
         "id": r["id"],
         "doc": {"congress": str(r["congress"]), "type": r["type"], "number": str(r["number"]), "title": r["title"]},
         "version": r["version_id"], "start": r["start_offset"], "end": r["end_offset"],
-        "quote": r["quote"], "color": r["color"], "note": r["note"],
+        "quote": r["quote"], "note": r["note"],
         "status": r["status"], "createdAt": r["created_at"],
         "sources": json.loads(r["sources"]), "locked": bool(r["locked"]), "editedAt": r["edited_at"],
         "votes": r["votes"], "comments": r["comments"],
+        "upvotes": {color: r[f"up_{color}"] for color in PARTIES.values()},
     }
 
 
@@ -610,9 +614,9 @@ def save_annotation(a, user_id):
         row = c.execute("""
             INSERT INTO annotations (id, user_id, status, version_id, start_offset, end_offset, quote, color, note,
                                      sources, locked, published_at, created_at, updated_at)
-            VALUES (:id, :user_id, :status, :version, :start, :end, :quote, :color, :note,
+            VALUES (:id, :user_id, :status, :version, :start, :end, :quote, 'blue', :note,
                     :sources, :locked, :published, :created, :now)
-            ON CONFLICT (id) DO UPDATE SET color = excluded.color, note = excluded.note,
+            ON CONFLICT (id) DO UPDATE SET note = excluded.note,
                 sources = excluded.sources, locked = excluded.locked,
                 status = CASE annotations.status WHEN 'hidden' THEN 'hidden' ELSE excluded.status END,
                 published_at = COALESCE(annotations.published_at, excluded.published_at),
@@ -624,7 +628,7 @@ def save_annotation(a, user_id):
             RETURNING edited_at""",
                          {"user_id": user_id, "sources": json.dumps(a["sources"]), "locked": int(a["locked"]), "created": a["createdAt"], "now": time_now,
                           "published": time_now if a["status"] == "published" else None,
-                          **{k: a[k] for k in ("id", "status", "version", "start", "end", "quote", "color", "note")}}
+                          **{k: a[k] for k in ("id", "status", "version", "start", "end", "quote", "note")}}
                          ).fetchone()
         return row and {"editedAt": row["edited_at"]}
 

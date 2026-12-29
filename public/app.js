@@ -351,7 +351,7 @@ function placeExplanations(explained) {
     if (!block) return [];
     const own = text.slice(block.start, block.end);
     const start = block.start + own.search(/\S/);
-    return [{ ...item, id: `source-${i}`, start, end: block.start + own.trimEnd().length, color: "expert", createdAt: "" }];
+    return [{ ...item, id: `source-${i}`, start, end: block.start + own.trimEnd().length, expert: true, createdAt: "" }];
   });
 }
 
@@ -407,14 +407,14 @@ function placeToolbar() {
   toolbar.style.top = `${Math.max(area.top + 8, Math.min(top, area.bottom - height - 8))}px`;
 }
 
-function highlightSelection(color) {
+function highlightSelection() {
   const found = state.doc?.text ? selectionOffsets($("doc-text")) : null;
   if (!found) return;
   if (!me) return openLogin();
   const { congress, type, number, title, version } = state.doc;
   const { start, end, quote } = found;
   if (end - start > MAX_HIGHLIGHT) return alert(`Highlights can have up to ${MAX_HIGHLIGHT.toLocaleString()} characters. Select a shorter passage.`);
-  const annotation = store.add({ doc: { congress, type, number, title }, version, start, end, quote, color });
+  const annotation = store.add({ doc: { congress, type, number, title }, version, start, end, quote });
   getSelection().removeAllRanges();
   $("toolbar").hidden = true;
   state.activeId = annotation.id;
@@ -513,7 +513,7 @@ function renderAnnotations() {
   $("notes-status").textContent = items.length || shared.length ? ""
     : !me ? "Log in to highlight text and add notes. Public notes for the open document appear here."
     : everything ? "You have no annotations yet."
-    : state.doc?.text ? "Select text in the document, then choose red or blue to highlight it and add a note."
+    : state.doc?.text ? "Select text in the document, then choose Highlight to mark it and add a note."
     : "Annotations for the open document appear here.";
   markActive();
 }
@@ -529,12 +529,13 @@ function quoteButton(a) {
 const signed = (n) => (n > 0 ? `+${n}` : String(n).replace("-", "−"));
 const when = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 
+const GROUPS = { blue: "Left-wing", purple: "Moderate", red: "Right-wing" };
+
 /** Three totals, one per party: votes for minus votes against from that party's users. */
 function scoreView(score) {
-  const names = { blue: "Left-wing", purple: "Moderate", red: "Right-wing" };
   const view = el("span", { className: "score", title: "Trust score: votes for minus votes against, by the voters' party" });
-  for (const [color, name] of Object.entries(names)) {
-    view.append(el("span", { className: color }, `${name} `, el("b", { textContent: signed(score[color]) })));
+  for (const [color, name] of Object.entries(GROUPS)) {
+    view.append(el("span", {}, `${name} `, el("b", { textContent: signed(score[color]) })));
   }
   return view;
 }
@@ -556,6 +557,24 @@ store.onProblem((a, madePrivate) => {
   else cardFor(a.id)?.querySelector(".problem")?.replaceWith(problemLabel(a));
 });
 store.onEdited((a) => cardFor(a.id)?.querySelector(".edited")?.replaceWith(editedLabel(a)));
+
+/**
+ * Where a note falls between blue and red, from who upvoted it: all left-wing is one end, all
+ * right-wing the other, and moderates pull it to the middle. Downvotes do not move it.
+ */
+function spectrumView({ upvotes }) {
+  const total = upvotes.blue + upvotes.purple + upvotes.red;
+  const bar = el("div", { className: "bar" });
+  if (total) {
+    const place = (50 * (upvotes.red - upvotes.blue)) / total + 50; // 0 is blue, 100 is red
+    const marker = el("span");
+    marker.style.left = `${place}%`;
+    bar.append(marker);
+  }
+  return el("div", { className: total ? "spectrum" : "spectrum empty" }, bar, el("p", { className: "detail",
+    textContent: total ? `Upvoted by ${Object.entries(GROUPS).map(([color, name]) => `${upvotes[color]} ${name.toLowerCase()}`).join(", ")}`
+      : "No upvotes yet" }));
+}
 
 /** Upvotes are also votes on how trustworthy the author is, so they feed the trust score. */
 function voteView(a) {
@@ -589,8 +608,8 @@ const suspension = () => (me?.suspendedUntil && Date.parse(me.suspendedUntil) > 
 
 /** Someone else's note. The server sends only the author's trust score, never who they are. */
 function publicCard(a) {
-  const card = el("article", { className: a.color }, quoteButton(a),
-    el("p", { className: "note", textContent: a.note }), editedLabel(a), sourceList(a.sources), scoreView(a.score), voteView(a),
+  const card = el("article", {}, quoteButton(a),
+    el("p", { className: "note", textContent: a.note }), editedLabel(a), sourceList(a.sources), scoreView(a.score), voteView(a), spectrumView(a),
     el("div", { className: "actions" }, reportButton(a.reported, { annotation: a.id }, () => { store.markReported(a.id); renderAnnotations(); })), threadView(a, false));
   card.dataset.id = a.id;
   return card;
@@ -607,13 +626,6 @@ function annotationCard(a) {
   note.addEventListener("focus", () => { state.activeId = a.id; markActive(); });
   const sources = sourceEditor(a);
 
-  const other = a.color === "red" ? "blue" : "red";
-  const recolor = el("button", { type: "button", textContent: `Change to ${other}` });
-  recolor.addEventListener("click", () => {
-    store.update(a.id, { color: other });
-    renderHighlights();
-    renderAnnotations();
-  });
   const share = el("button", { type: "button", textContent: published ? "Make private" : "Make public" });
   share.title = published ? "Only you will see this note and its comments"
     : "Everyone will see this note with your trust score, but not your name. It needs at least one source.";
@@ -640,11 +652,11 @@ function annotationCard(a) {
     renderAnnotations();
   });
 
-  const card = el("article", { className: a.color }, quote, note, problemLabel(a), editedLabel(a));
+  const card = el("article", {}, quote, note, problemLabel(a), editedLabel(a));
   if (uncited) card.append(el("p", { className: "detail", textContent: "Public notes now need a source. Add one to edit this note." }));
   if (a.status === "hidden") card.append(el("p", { className: "detail", textContent: "A moderator hid this note. Only you can see it." }));
-  card.append(sources.node, el("div", { className: "actions" }, share, lock, recolor, remove));
-  if (published) card.append(el("p", { className: "detail", textContent: `Votes: ${signed(a.votes)}` }));
+  card.append(sources.node, el("div", { className: "actions" }, share, lock, remove));
+  if (published) card.append(el("p", { className: "detail", textContent: `Votes: ${signed(a.votes)}` }), spectrumView(a));
   if (published || a.comments) card.append(threadView(a, true));
   card.dataset.id = a.id;
   return card;
@@ -1201,15 +1213,13 @@ addEventListener("resize", placeToolbar);
 $("toolbar").addEventListener("pointerdown", (e) => e.preventDefault()); // keep the selection
 $("toolbar").addEventListener("mousedown", (e) => e.preventDefault());
 $("toolbar").addEventListener("click", (e) => {
-  const color = e.target.closest("button")?.dataset.color;
-  if (color) highlightSelection(color);
+  if (e.target.closest("button")) highlightSelection();
 });
 document.addEventListener("keydown", (e) => {
   if ($("toolbar").hidden || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input, textarea, select")) return;
-  const color = { r: "red", b: "blue" }[e.key.toLowerCase()];
-  if (color) {
+  if (e.key.toLowerCase() === "h") {
     e.preventDefault();
-    highlightSelection(color);
+    highlightSelection();
   }
 });
 $("doc-text").addEventListener("click", (e) => {

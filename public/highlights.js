@@ -101,8 +101,8 @@ function fill(node, text, block, newestFirst) {
     }
     const mark = document.createElement("mark");
     mark.textContent = slice;
-    mark.className = covering[0].color;
-    if (covering.some((a) => a.color === "expert")) mark.tabIndex = 0; // the keyboard can open its window
+    if (covering[0].expert) mark.className = "expert";
+    if (covering.some((a) => a.expert)) mark.tabIndex = 0; // the keyboard can open its window
     mark.dataset.ids = covering.map((a) => a.id).join(" ");
     parts.push(mark);
   }

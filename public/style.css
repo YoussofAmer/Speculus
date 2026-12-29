@@ -1,4 +1,4 @@
-/* Neutral greys everywhere; red, blue and purple are reserved for marks and party scores. */
+/* Neutral greys everywhere; red, blue and purple are reserved for sign-up and the bar showing who upvoted a note. */
 :root {
   color-scheme: light dark;
   --page: light-dark(#e9eae8, #17191a);
@@ -9,9 +9,8 @@
   --muted: light-dark(#5c6265, #a2a8aa);
   --line: light-dark(#d3d5d2, #3a3e40);
   --red: light-dark(#b8242c, #ff8a87);
-  --red-wash: light-dark(#ffd3d1, #6b2427);
   --blue: light-dark(#1d55b5, #8fb8ff);
-  --blue-wash: light-dark(#cfe0ff, #213f78);
+  --mark: light-dark(#dcdeda, #474d50);
   --expert: light-dark(#8a5a00, #f2c14e);
   --expert-wash: light-dark(#ffe08a, #5a4300);
   --purple: light-dark(#7432a8, #cfa4f5);
@@ -207,9 +206,7 @@ h1 {
   font: 13px/1.6 "Source Code Pro", "DejaVu Sans Mono", Consolas, Menlo, monospace;
 }
 #doc-text:empty { display: none; }
-mark { color: inherit; cursor: pointer; text-decoration: underline 2px; text-underline-offset: 3px; }
-mark.red { background: var(--red-wash); text-decoration-color: var(--red); }
-mark.blue { background: var(--blue-wash); text-decoration-color: var(--blue); }
+mark { background: var(--mark); color: inherit; cursor: pointer; text-decoration: underline 2px var(--muted); text-underline-offset: 3px; }
 mark.expert { background: var(--expert-wash); text-decoration: underline 2px dotted var(--expert); }
 mark.active { text-decoration-thickness: 4px; }
 
@@ -224,9 +221,7 @@ mark.active { text-decoration-thickness: 4px; }
   border-radius: 6px;
   box-shadow: 0 4px 14px rgb(0 0 0 / .22);
 }
-#toolbar button { padding: 5px 10px; border: 0; border-radius: 3px; }
-#toolbar [data-color="red"] { background: var(--red-wash); }
-#toolbar [data-color="blue"] { background: var(--blue-wash); }
+#toolbar button { padding: 5px 10px; background: var(--mark); border: 0; border-radius: 3px; }
 kbd { font: inherit; font-size: 12px; opacity: .75; margin-left: 4px; }
 
 /* Annotations */
@@ -237,9 +232,7 @@ kbd { font: inherit; font-size: 12px; opacity: .75; margin-left: 4px; }
 #annotations h3 { padding: 14px 16px 6px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 article { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 article.active { background: var(--paper); }
-.quote { width: 100%; padding: 4px 6px; border: 0; border-radius: 2px; text-align: left; }
-.red .quote { background: var(--red-wash); }
-.blue .quote { background: var(--blue-wash); }
+.quote { width: 100%; padding: 4px 6px; background: var(--mark); border: 0; border-radius: 2px; text-align: left; }
 textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; field-sizing: content; }
 .actions { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
 .actions button:hover, .scope button:hover { color: var(--ink); }
@@ -254,6 +247,10 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 .votes button { min-width: 34px; padding: 2px 8px; background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
 .votes button:hover { color: var(--ink); border-color: var(--muted); }
 .votes button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.spectrum { margin: 8px 0; }
+.spectrum .bar { position: relative; height: 8px; margin: 4px 6px; border-radius: 4px; background: linear-gradient(to right, var(--blue), var(--purple), var(--red)); }
+.spectrum.empty .bar { background: var(--line); }
+.spectrum .bar span { position: absolute; top: 50%; width: 6px; height: 18px; background: var(--ink); border: 1px solid var(--paper); border-radius: 3px; transform: translate(-50%, -50%); }
 .sources { margin: 6px 0; font-size: 13px; }
 .sources ol { margin: 2px 0; padding-left: 20px; }
 .sources li { overflow-wrap: anywhere; }
@@ -291,9 +288,9 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 #account button { padding: 0; background: none; border: 0; text-decoration: underline; }
 .score { display: inline-flex; gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .score b { font-weight: 650; }
-.score .blue, #party .blue { color: var(--blue); }
-.score .purple, #party .purple { color: var(--purple); }
-.score .red, #party .red { color: var(--red); }
+#party .blue { color: var(--blue); }
+#party .purple { color: var(--purple); }
+#party .red { color: var(--red); }
 dialog { width: min(380px, calc(100vw - 32px)); padding: 20px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 dialog label { display: block; margin-bottom: 10px; }

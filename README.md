@@ -48,6 +48,8 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left-wing (blue),
   moderate (purple) and right-wing (red) voters. Upvotes and downvotes on notes are those votes.
+- Highlights have one neutral colour. Each public note has a bar from blue to red placed by who upvoted it:
+  (right-wing minus left-wing) divided by all upvotes. Moderates pull it to the middle; downvotes do not move it.
 - Each browser can make one account. A random cookie tells browsers apart, so a private window or cleared cookies get
   around it. Deleting an account frees the browser, unless the account was suspended.
 - Logins and requests that may ask Congress.gov are limited per browser, with a higher limit per network so that a class can
@@ -57,7 +59,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - A note needs at least one source (a web link) before it can be public. The server checks that it is a link,
   not that the page supports the note. Notes that were public before this rule stay, marked as having no source.
 - A public note says "Edited" with the time once its words or sources change, even if it was private in between.
-  Changing its colour or locking its comments does not count.
+  Locking its comments does not count.
 - Comments need no source and are anonymous too: people are "Reader 1", "Reader 2" within one note. Only the writer
   can edit a comment. The note's author can delete any comment on it, or lock them all. Limit: 20 per person per 10 minutes.
 - Swear words and slurs are refused in public notes, source titles, links and comments, including common disguises

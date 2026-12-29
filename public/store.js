@@ -2,10 +2,10 @@
 // a copy in memory so the page can read them instantly, and saves changes behind it.
 //
 // Annotation: { id, doc: {congress, type, number, title}, version,
-//               start, end, quote, color: "red" | "blue", note,
+//               start, end, quote, note,
 //               status: "draft" | "published" | "hidden", createdAt,
 //               sources: [{url, title}], locked }
-// The server adds votes (up minus down), comments (how many) and editedAt (null if unchanged since it was public), and ignores changes to them.
+// The server adds votes (up minus down), upvotes (how many from each party: {blue, purple, red}), comments (how many) and editedAt (null if unchanged since it was public), and ignores changes to them.
 // Other people's public annotations also have score: {blue, purple, red} and myVote,
 // and never say who wrote them.
 // start/end are character offsets into that version's text.
@@ -143,7 +143,7 @@ async function importOld() {
   let rejected = 0;
   for (const a of old) {
     if (known.has(a.id)) continue;
-    items.push({ sources: [], locked: false, votes: 0, comments: 0, ...a });
+    items.push({ sources: [], locked: false, votes: 0, upvotes: { blue: 0, purple: 0, red: 0 }, comments: 0, ...a });
     try {
       await send(a.id);
     } catch (error) {
@@ -200,7 +200,7 @@ export const publicFor = (version) => byPosition(others, version);
 export const rankedFor = (version) => others.filter((a) => a.version === version); // most votes first
 
 export function add(data) {
-  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", status: "draft", sources: [], locked: false, votes: 0, comments: 0, createdAt: new Date().toISOString(), ...data };
+  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", status: "draft", sources: [], locked: false, votes: 0, upvotes: { blue: 0, purple: 0, red: 0 }, comments: 0, createdAt: new Date().toISOString(), ...data };
   items.push(annotation);
   changed(annotation.id);
   return annotation;

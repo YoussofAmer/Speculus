@@ -457,7 +457,6 @@ def check_annotation(a, annotation_id):
             and type(a.get("start")) is int and type(a.get("end")) is int
             and 0 <= a["start"] < a["end"] <= MAX_OFFSET
             and isinstance(a.get("quote"), str) and isinstance(a.get("note"), str)
-            and a.get("color") in ("red", "blue")
             and text(a.get("createdAt"), r"\d{4}-\d\d-\d\dT[\d:.]+Z")):
         raise ApiError(400, "Invalid annotation.")
     if len(a["note"]) > MAX_NOTE:
