@@ -1,18 +1,21 @@
-/* Neutral greys everywhere; red, blue and purple are reserved for sign-up and the bar showing who upvoted a note. */
+/* A near-black frame with a crimson accent, after blood-lang.org, around a light page for reading. The dark values
+   below apply to the frame and the light ones to .reader. --red, --blue and --purple mean political groups, so
+   --accent must stay out of the annotations and sign-up, where it could be read as one. */
 :root {
-  color-scheme: light dark;
-  --page: light-dark(#e9eae8, #17191a);
-  --panel: light-dark(#f6f6f4, #1f2223);
-  --paper: light-dark(#ffffff, #26292b);
-  --reading: light-dark(#faf7ef, #26292b);
-  --ink: light-dark(#1b1e20, #e6e7e5);
-  --muted: light-dark(#5c6265, #a2a8aa);
-  --line: light-dark(#d3d5d2, #3a3e40);
+  color-scheme: dark;
+  --page: light-dark(#e9e5da, #0a0a0a);
+  --panel: light-dark(#f3efe5, #100f0e);
+  --paper: light-dark(#ffffff, #1a1817);
+  --reading: light-dark(#faf7ef, #1a1817);
+  --ink: light-dark(#1b1a19, #f2f2f2);
+  --muted: light-dark(#605c57, #a2a2a2);
+  --line: light-dark(#d8d3c7, #343230);
   --red: light-dark(#b8242c, #ff8a87);
   --blue: light-dark(#1d55b5, #8fb8ff);
-  --mark: light-dark(#dcdeda, #474d50);
+  --mark: light-dark(#dfdbd0, #3d3936);
   --expert: light-dark(#8a5a00, #f2c14e);
   --expert-wash: light-dark(#ffe08a, #5a4300);
+  --accent: light-dark(#dc1f3a, #ff4258);
   --purple: light-dark(#7432a8, #cfa4f5);
   font: 15px/1.45 "Source Sans 3", "Noto Sans", "Segoe UI", system-ui, sans-serif;
 }
@@ -58,6 +61,8 @@ select, input, textarea, .status button, #more {
 #welcome .actions { gap: 10px; margin-top: 18px; font-size: 15px; }
 #welcome .actions button { padding: 7px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
 #welcome .actions button:hover { border-color: var(--muted); }
+#welcome #browse { background: #dc1f3a; border-color: #dc1f3a; color: #ffffff; }
+#welcome #browse:hover { background: #b9172f; border-color: #b9172f; }
 
 /* Document list */
 .filters { display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px; }
@@ -73,7 +78,7 @@ select, input, textarea, .status button, #more {
 #bills > ul button[aria-current="true"] { background: var(--page); }
 #bills summary { display: flex; align-items: baseline; gap: 8px; padding: 8px 16px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
 #bills summary::-webkit-details-marker { display: none; }
-#bills summary::before { content: "▸"; color: var(--muted); }
+#bills summary::before { content: "▸"; color: var(--accent); }
 #bills details[open] > summary::before { content: "▾"; }
 #bills summary:focus-visible { outline-offset: -2px; }
 /* Main categories are blocks that share the panel's height. An open one takes the height its contents need. */
@@ -101,7 +106,7 @@ select, input, textarea, .status button, #more {
 }
 #bills button:hover { background: var(--page); }
 #bills button:focus-visible { outline-offset: -2px; }
-#bills button[aria-current="true"] { background: var(--paper); box-shadow: inset 4px 0 var(--ink); }
+#bills button[aria-current="true"] { background: var(--paper); box-shadow: inset 4px 0 var(--accent); }
 .bill-label { font-weight: 650; }
 .bill-title, .bill-action, .quote {
   display: -webkit-box;
@@ -115,6 +120,8 @@ select, input, textarea, .status button, #more {
 
 /* Bill status. The names match STATUSES in app.js. Red, blue, purple and amber already mean something else. */
 .tag { justify-self: start; display: inline-block; padding: 0 8px; border: 1px solid transparent; border-radius: 10px; font-size: 12.5px; font-weight: 650; line-height: 1.6; white-space: nowrap; }
+/* The legend names the light colours, so tags use those on dark panels too. */
+.tag:not(.pending, .expired) { color-scheme: light; }
 .tag.pending { padding: 0; color: var(--muted); font-weight: 400; }
 .tag.introduced { background: light-dark(#dfe2e0, #3d4345); color: light-dark(#33393b, #e6e7e5); }
 .tag.waiting { background: light-dark(#e6dccb, #4a3f2e); color: light-dark(#5a4320, #ecdcc0); }
@@ -123,7 +130,7 @@ select, input, textarea, .status button, #more {
 .tag.law { background: light-dark(#1c7038, #6fd08c); color: light-dark(#ffffff, #0d2615); }
 .tag.adopted { background: light-dark(#d3efd9, #1d4a2b); color: light-dark(#17582c, #bdf0ca); }
 .tag.vetoed { background: light-dark(#ad4a00, #ff9d52); color: light-dark(#ffffff, #2e1500); }
-.tag.failed { background: light-dark(#1b1e20, #e6e7e5); color: light-dark(#ffffff, #1b1e20); }
+.tag.failed { background: light-dark(#1b1e20, #e6e7e5); border-color: #77726d; color: light-dark(#ffffff, #1b1e20); }
 .tag.expired { border: 1px dashed var(--muted); color: var(--muted); }
 #legend { margin-top: 10px; font-size: 13px; }
 #legend summary { font-weight: 650; cursor: pointer; }
@@ -135,7 +142,7 @@ select, input, textarea, .status button, #more {
 #doc-stage .detail { color: var(--muted); }
 
 /* Reader */
-.reader { background: var(--reading); }
+.reader { color-scheme: light; background: var(--reading); color: var(--ink); }
 .doc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }
 .doc-line select { max-width: 100%; }
 .doc-line a { color: inherit; }
@@ -293,7 +300,7 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 #party .purple { color: var(--purple); }
 #party .red { color: var(--red); }
 dialog { width: min(380px, calc(100vw - 32px)); padding: 20px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
-dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog::backdrop { background: rgb(0 0 0 / .6); }
 dialog label { display: block; margin-bottom: 10px; }
 dialog label input:not([type="radio"]) { display: block; width: 100%; margin-top: 2px; }
 fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; }
@@ -335,7 +342,7 @@ fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); 
   body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   .panes { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--panel); border-bottom: 1px solid var(--line); }
   .panes button { padding: 12px 4px; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); }
-  .panes button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
+  .panes button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
   .list, .reader, .notes { display: none; border: 0; }
   [data-pane="list"] .list, [data-pane="reader"] .reader, [data-pane="notes"] .notes { display: flex; }
   #doc-text { padding: 16px 16px 40vh 26px; }
