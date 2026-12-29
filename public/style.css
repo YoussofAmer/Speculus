@@ -57,7 +57,15 @@ select, input, textarea, .status button, #more {
 #bills summary::before { content: "▸"; color: var(--muted); }
 #bills details[open] > summary::before { content: "▾"; }
 #bills summary:focus-visible { outline-offset: -2px; }
-#bills .main > summary { position: sticky; top: 0; background: var(--page); }
+/* Main categories are blocks that share the panel's height. An open one takes the height its contents need. */
+.list .scroll { display: flex; flex-direction: column; }
+#bills { flex: 1 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+#bills:empty { display: none; }
+#bills .main { flex: 1 0 auto; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; }
+#bills .main[open] { flex-grow: 0; }
+#bills .main > summary { flex: 1 0 auto; align-items: center; min-height: 52px; border: 0; border-radius: 5px; }
+#bills .main > summary:hover { background: var(--page); }
+#bills .main[open] > summary { position: sticky; top: 0; background: var(--page); border-bottom: 1px solid var(--line); border-radius: 5px 5px 0 0; }
 #bills .sub > summary { padding-left: 24px; }
 #bills h3, #bills h4 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
 #bills h4 { font-size: 14px; color: var(--muted); }
@@ -84,7 +92,7 @@ select, input, textarea, .status button, #more {
   overflow-wrap: anywhere;
 }
 .bill-action { -webkit-line-clamp: 2; color: var(--muted); font-size: 13px; }
-#more { display: block; margin: 0 16px 16px; }
+#more { display: block; flex: none; align-self: flex-start; margin: 0 16px 16px; }
 
 /* Reader */
 .reader { background: var(--reading); }
