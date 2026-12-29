@@ -18,6 +18,8 @@
   <aside class="list" aria-label="Documents">
     <header>
       <h2>Documents</h2>
+      <input id="search" type="search" maxlength="200" placeholder="Search all bills by name" aria-label="Search bills from every Congress by name or number" autocomplete="off">
+      <div id="suggestions" role="group" aria-label="Search suggestions" hidden></div>
       <div class="filters">
         <select id="congress" aria-label="Congress"></select>
         <select id="type" aria-label="Document type">
@@ -32,7 +34,6 @@
           <option value="sres">Senate simple res.</option>
         </select>
       </div>
-      <input id="filter" type="search" placeholder="Filter loaded documents" aria-label="Filter loaded documents">
     </header>
     <div class="scroll">
       <div id="bills"></div>

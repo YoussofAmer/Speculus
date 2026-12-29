@@ -3,6 +3,8 @@
 Needs only the Python standard library, plus psycopg when DATABASE_URL is set.
 
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
+GET /api/search?q=clean+air&type=hr                 -> bills from every Congress, by name or number
+GET /api/suggest?q=clean+wa                         -> ways to finish what is being typed
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
 GET /api/me                                         -> the logged-in user, or null
 POST /api/signup, /api/login, /api/logout, /api/delete-account
@@ -24,7 +26,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -37,6 +39,11 @@ import db
 
 ROOT = Path(__file__).resolve().parent
 API = "https://api.congress.gov/v3"
+GOVINFO = "https://api.govinfo.gov/search"  # Congress.gov cannot search by title
+FIRST_CONGRESS = 103  # 1993, the oldest with bill text
+MAX_RESULTS = 100
+MAX_COMPLETIONS = 5
+SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "that", "the", "to", "with"}
 BILL_TYPES = {"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"}
 PAGE_SIZE = 50
 CACHE_SECONDS = 600
@@ -73,16 +80,17 @@ _refreshed = {}  # (congress, type, number) -> when its last refresh started
 _refresh_lock = threading.Lock()
 
 
-def fetch(url, headers=None):
-    hit = _cache.get(url)
+def fetch(url, headers=None, data=None):
+    """GETs a page, or POSTs data to it. Answers are kept for CACHE_SECONDS."""
+    hit = _cache.get((url, data))
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    request = Request(url, headers={"User-Agent": "speculus/1.0", **(headers or {})})
+    request = Request(url, data, headers={"User-Agent": "speculus/1.0", **(headers or {})})
     with urlopen(request, timeout=30) as response:
         body = response.read().decode("utf-8", "replace")
     if len(_cache) >= CACHE_ENTRIES:
         _cache.clear()
-    _cache[url] = (time.time(), body)
+    _cache[url, data] = (time.time(), body)
     return body
 
 
@@ -130,6 +138,135 @@ def list_bills(query):
         "bills": bills,
         "categories": categories.order(),
     }
+
+
+def govinfo_search(query):
+    """[(package id, title, date)] of the best matches."""
+    body = json.dumps({"query": query, "pageSize": MAX_RESULTS, "offsetMark": "*", "resultLevel": "default",
+                       "sorts": [{"field": "score", "sortOrder": "DESC"}]}).encode()
+    try:
+        data = json.loads(fetch(GOVINFO, {"X-Api-Key": os.environ.get("CONGRESS_API_KEY") or "DEMO_KEY",
+                                          "Content-Type": "application/json"}, body))
+    except HTTPError as error:
+        raise ApiError(429 if error.code == 429 else 502, "The search limit was reached. Try again later."
+                       if error.code == 429 else f"The bill search returned an error ({error.code}). Try again shortly.")
+    except (URLError, TimeoutError, ValueError):
+        raise ApiError(502, "Could not reach the bill search. Try again shortly.")
+    return [(r["packageId"], r.get("title") or "Untitled", r.get("dateIssued")) for r in data.get("results", [])]
+
+
+def current_congress():
+    return (time.gmtime().tm_year - 1789) // 2 + 1
+
+
+def plain_words(text):
+    return re.findall(r"[^\W_]+", text.lower())
+
+
+@lru_cache(maxsize=1)
+def title_words():
+    """Words, and pairs of words, that are common in bill titles, most common first. See make_title_words.py."""
+    terms = (ROOT / "title_words.txt").read_text().split("\n")
+    return [t for t in terms if t and " " not in t], [t for t in terms if " " in t]
+
+
+def completions(text):
+    """The likeliest full words for the unfinished last word, or for the next word after a space."""
+    words = plain_words(text)
+    part = words.pop() if words and text[-1].isalnum() else ""
+    single, pairs = title_words()
+    found = []
+    if words:
+        start = f"{words[-1]} {part}"
+        found = [p.split(" ")[1] for p in pairs if p.startswith(start)]
+    if len(part) > 1:
+        found += [w for w in single if w.startswith(part)]
+    # After a space, "clean and" says nothing useful.
+    return [w for w in dict.fromkeys(found) if part or w not in SMALL_WORDS][:MAX_COMPLETIONS]
+
+
+def suggest(query):
+    text = query.get("q", "")[:200].lstrip()
+    if bill_number(text):
+        return {"suggestions": []}
+    part = plain_words(text)[-1] if text and text[-1].isalnum() else ""
+    stem = text[:len(text) - len(part)]
+    return {"suggestions": [stem + word for word in completions(text) if word != part]}
+
+
+def bill_number(text):
+    """("hr", 3684) for "H.R. 3684", or None."""
+    match = re.fullmatch(f"({'|'.join(BILL_TYPES)})([0-9]{{1,5}})", re.sub(r"[\s.]", "", text.lower()))
+    return match and (match[1], int(match[2]))
+
+
+def match_rank(title, phrase):
+    """0 if the phrase is one of the bill's names, 1 if a name contains it, 2 if its last word is
+    unfinished there, 3 for anything looser."""
+    names = [" ".join(plain_words(name)) for name in title.split(";")]
+    if any(re.sub(r" of \d{4}$", "", name) == re.sub(r" of \d{4}$", "", phrase) for name in names):
+        return 0
+    if any(f" {phrase} " in f" {name} " for name in names):
+        return 1
+    return 2 if any(f" {phrase}" in f" {name}" for name in names) else 3
+
+
+def law_bills(phrase, laws):
+    """Bills that became a law with this name. Some of them started under another name."""
+    found = [re.fullmatch(r"PLAW-(\d+)publ(\d+)", package) for package, title, _ in laws
+             if match_rank(title, phrase) < 3]
+    lookups = [_requests.submit(congress_api, f"law/{law[1]}/pub/{law[2]}") for law in [m for m in found if m][:3]]
+    bills = []
+    for lookup in lookups:
+        try:
+            bill = lookup.result()["bill"]
+        except (ApiError, KeyError):
+            continue  # the other results are still useful
+        bills.append({"congress": bill["congress"], "type": bill["type"].lower(), "number": bill["number"],
+                      "title": bill.get("title", "Untitled"), "action": bill.get("latestAction") or {}})
+    return bills
+
+
+def search_bills(query):
+    """Finds bills by name or number in every Congress since FIRST_CONGRESS, best matches first."""
+    asked, bill_type = query.get("q", "")[:200], query.get("type", "")
+    words = plain_words(asked)
+    if not words or (bill_type and bill_type not in BILL_TYPES):
+        raise ApiError(400, "Invalid search.")
+    phrase = " ".join(words)
+    number = bill_number(asked)
+    if number:
+        chamber = number[0][0]  # h or s
+        ids = [f'"BILLS-{congress}{number[0]}{number[1]}{version}"'
+               for congress in range(FIRST_CONGRESS, current_congress() + 1)
+               for version in (f"i{chamber}", f"r{chamber}", "pcs")]
+        searches, laws, saved = [f"collection:BILLS packageid:({' OR '.join(ids)})"], None, []
+    else:
+        only = f" docclass:{bill_type}" if bill_type else ""
+        # The exact phrase gets its own search, because loose matches can crowd it out of the first page.
+        # GovInfo matches whole words only, so an unfinished last word is searched as its likeliest endings.
+        endings = list(dict.fromkeys([words[-1], *(completions(asked) if asked[-1].isalnum() else [])]))
+        phrases = " OR ".join(f'"{" ".join([*words[:-1], word])}"' for word in endings)
+        loose = " ".join([*words[:-1], f"({' OR '.join(endings)})"])
+        searches = [f"collection:BILLS title:({phrases}){only}", f"collection:BILLS title:({loose}){only}"]
+        laws, saved = _requests.submit(govinfo_search, f"collection:PLAW title:({loose})"), db.find_bills(words, MAX_RESULTS)
+    pages = [_requests.submit(govinfo_search, s) for s in searches]
+    bills = (law_bills(phrase, laws.result()) if laws else []) + saved
+    for page in pages:
+        for package, title, date in page.result():
+            match = re.fullmatch(r"BILLS-(\d+)([a-z]+?)(\d+)[a-z]+\d*", package)
+            if match and match[2] in BILL_TYPES:
+                bills.append({"congress": int(match[1]), "type": match[2], "number": match[3], "title": title,
+                              "action": {"actionDate": date}})
+    if number:
+        bills.sort(key=lambda b: -int(b["congress"]))
+    else:
+        bills.sort(key=lambda b: match_rank(b["title"], phrase))
+    best = {}  # each bill once, although it can have many versions
+    for bill in bills:
+        if not bill_type or bill["type"] == bill_type:
+            best.setdefault((int(bill["congress"]), bill["type"], int(bill["number"])), bill)
+    return {"bills": list(best.values())[:MAX_RESULTS], "more": len(best) > MAX_RESULTS}
 
 
 def text_versions(data):
@@ -291,6 +428,10 @@ class Handler(SimpleHTTPRequestHandler):
         match = re.fullmatch(r"/api/document/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
         if url.path == "/api/bills":
             return list_bills(query)
+        if url.path == "/api/search":
+            return search_bills(query)
+        if url.path == "/api/suggest":
+            return suggest(query)
         if url.path == "/api/annotations":
             user = self.user()
             if "version" in query:

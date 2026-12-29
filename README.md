@@ -27,6 +27,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 
 - `server.py`: serves `public/`, proxies the API (keeping the key off the page), fetches document text and handles accounts, annotations and votes
 - `categories.py`: the categories and the words that sort bills into them; edit the words to tune it
+- `title_words.txt`: words and word pairs common in bill titles, used for search suggestions; `make_title_words.py` rebuilds it
 - `auth.py`: password hashing, session tokens and login throttling
 - `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query
 - `public/app.js`: the three panels and their events
@@ -46,6 +47,10 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 5 new accounts per
   network address per day. There is no password reset yet.
 - Annotations belong to one text version of a bill, because positions differ between versions.
-- The API has no keyword search for bills, so the filter box and category counts only cover documents already loaded.
+- The Congress.gov API has no title search, so the search box uses GovInfo's search (same API key) plus bills already saved
+  in the database. It covers every Congress since 1993 and also accepts numbers such as "HR 3684". Half-typed words
+  are finished from `title_words.txt`, a list of words common in bill titles; `make_title_words.py` rebuilds it.
+  A law whose bill was first published under another name can be missed until someone opens or lists that bill.
+- Category counts only cover documents already loaded.
 - Until a bill is opened, its category is a guess from the words in its title or its committee, so some are wrong.
 - Without `PUBLIC=1` the server listens on localhost only.

@@ -8,12 +8,16 @@ const TYPE_LABELS = {
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
 
-const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, doc: null, openKey: null, scope: "document", activeId: null };
+const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, doc: null, openKey: null, scope: "document", activeId: null };
 let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
+let searchRequest = 0;
+let searchTimer;
+let suggestTimer;
 let docRequest = 0;
 
 const label = (d) => `${TYPE_LABELS[d.type] ?? d.type} ${d.number}`;
+const congressName = (c) => `Congress ${c} (${1787 + 2 * c}–${String(1788 + 2 * c).slice(2)})`;
 const docKey = (d) => `${d.congress}/${d.type}/${d.number}`;
 const showPane = (name) => {
   document.body.dataset.pane = name;
@@ -42,12 +46,10 @@ async function getJson(url, options) {
 
 async function loadBills({ reset = false } = {}) {
   const request = ++listRequest;
-  if (reset) {
-    Object.assign(state, { bills: [], nextOffset: 0, total: 0 });
-    renderBills();
-  }
-  $("more").hidden = true;
-  $("list-status").textContent = "Loading documents…";
+  if (reset) Object.assign(state, { bills: [], nextOffset: 0, total: 0 });
+  state.loading = true;
+  state.listError = "";
+  renderBills();
   const params = new URLSearchParams({ congress: $("congress").value, type: $("type").value, offset: state.nextOffset });
   try {
     const data = await getJson(`/api/bills?${params}`);
@@ -58,54 +60,105 @@ async function loadBills({ reset = false } = {}) {
     state.nextOffset = data.nextOffset;
     state.total = data.total;
     state.categories = data.categories;
-    $("more").textContent = "Load more";
-    renderBills();
   } catch (error) {
     if (request !== listRequest) return;
-    $("list-status").textContent = error.message;
-    $("more").textContent = "Try again";
-    $("more").hidden = false;
+    state.listError = error.message;
   }
+  state.loading = false;
+  renderBills();
+}
+
+const searchText = () => $("search").value.trim();
+
+/** Searches every Congress, not only the chosen one. An empty box brings the categories back. */
+function searchBills(delay = 0) {
+  const request = ++searchRequest;
+  clearTimeout(searchTimer);
+  clearTimeout(suggestTimer);
+  state.searching = searchText().length > 1;
+  if (!state.searching) state.search = null; // otherwise the last matches stay until the new ones arrive
+  renderBills();
+  if (!state.searching) return showSuggestions([]);
+  const q = $("search").value; // a space at the end means the last word is finished
+  suggestTimer = setTimeout(async () => {
+    let suggestions = [];
+    try { ({ suggestions } = await getJson(`/api/suggest?${new URLSearchParams({ q })}`)); } catch {} // only a convenience
+    if (request === searchRequest) showSuggestions(suggestions);
+  }, Math.min(delay, 100));
+  searchTimer = setTimeout(async () => {
+    let search;
+    try {
+      search = await getJson(`/api/search?${new URLSearchParams({ q, type: $("type").value })}`);
+    } catch (error) {
+      search = { bills: [], error: error.message };
+    }
+    if (request !== searchRequest) return;
+    state.search = search;
+    state.searching = false;
+    renderBills();
+  }, delay);
+}
+
+function showSuggestions(suggestions) {
+  $("suggestions").replaceChildren(...suggestions.map((text) => el("button", { type: "button", textContent: text, onclick: () => {
+    $("search").value = `${text} `; // the space asks for likely next words
+    $("search").focus();
+    searchBills();
+  } })));
+  $("suggestions").hidden = !suggestions.length;
 }
 
 function renderBills() {
-  const query = $("filter").value.trim().toLowerCase();
-  const squash = (s) => s.toLowerCase().replace(/[\s.]/g, "");
-  const shown = state.bills.filter((b) =>
-    !query || b.title.toLowerCase().includes(query) || squash(label(b)).includes(squash(query))
-      || b.category.some((name) => name.toLowerCase().includes(query)));
+  if (searchText()) return renderSearch();
   const groups = new Map(); // main category -> subcategory -> bills
   for (const [main, sub] of state.categories) {
-    const bills = shown.filter((b) => b.category[0] === main && b.category[1] === sub);
+    const bills = state.bills.filter((b) => b.category[0] === main && b.category[1] === sub);
     if (!bills.length) continue;
     if (!groups.has(main)) groups.set(main, new Map());
     groups.get(main).set(sub, bills);
   }
   $("bills").replaceChildren(...[...groups].map(([main, subs]) =>
-    section("main", main, [...subs.values()].flat().length, !!query,
-      ...[...subs].map(([sub, bills]) => section("sub", sub, bills.length, !!query, billList(bills))))));
+    section("main", main, [...subs.values()].flat().length,
+      ...[...subs].map(([sub, bills]) => section("sub", sub, bills.length, billList(bills))))));
   markOpenBill();
-  $("list-status").textContent = !state.bills.length ? "No documents found."
-    : !shown.length ? "No loaded documents match. Load more or change the filter."
-    : `${shown.length.toLocaleString()} shown of ${state.total.toLocaleString()}. Load more to fill the categories.`;
-  $("more").hidden = state.nextOffset >= state.total;
+  $("list-status").textContent = state.loading ? "Loading documents…"
+    : state.listError ? state.listError
+    : !state.bills.length ? "No documents found."
+    : `${state.bills.length.toLocaleString()} shown of ${state.total.toLocaleString()}. Load more to fill the categories.`;
+  $("more").textContent = state.listError ? "Try again" : "Load more";
+  $("more").hidden = state.loading || (!state.listError && state.nextOffset >= state.total);
 }
 
-/** A collapsible heading. It starts closed, stays as you left it between renders, and opens while filtering. */
-function section(level, name, count, filtering, ...children) {
+function renderSearch() {
+  const { search } = state;
+  const bills = search?.bills ?? [];
+  $("bills").replaceChildren(...(bills.length ? [billList(bills, true)] : []));
+  markOpenBill();
+  $("list-status").textContent = state.searching ? "Searching every Congress since 1993…"
+    : !search ? "Keep typing to search every Congress since 1993."
+    : search.error ? search.error
+    : !bills.length ? "No bills with that name since 1993. Try fewer words."
+    : search.more ? `The ${bills.length} closest matches. Add words to narrow the search.`
+    : `${bills.length} ${bills.length === 1 ? "match" : "matches"} from every Congress since 1993.`;
+  $("more").textContent = "Try again";
+  $("more").hidden = state.searching || !search?.error;
+}
+
+/** A collapsible heading. It starts closed and stays as you left it between renders. */
+function section(level, name, count, ...children) {
   const heading = el(level === "main" ? "h3" : "h4", { textContent: name });
   const summary = el("summary", {}, heading, el("span", { className: "count", textContent: count }));
-  const details = el("details", { className: level, open: filtering || state.open.has(name) }, summary, ...children);
+  const details = el("details", { className: level, open: state.open.has(name) }, summary, ...children);
   summary.addEventListener("click", () => { // runs before the section opens or closes
-    if (!filtering) state.open[details.open ? "delete" : "add"](name);
+    state.open[details.open ? "delete" : "add"](name);
   });
   return details;
 }
 
-function billList(bills) {
+function billList(bills, showCongress = false) {
   return el("ul", {}, ...bills.map((bill) => {
     const button = el("button", { type: "button" },
-      el("span", { className: "bill-label", textContent: label(bill) }),
+      el("span", { className: "bill-label", textContent: label(bill) + (showCongress ? ` · ${congressName(bill.congress)}` : "") }),
       el("span", { className: "bill-title", textContent: bill.title }),
       el("span", { className: "bill-action", textContent: [bill.action.actionDate, bill.action.text].filter(Boolean).join(" · ") }));
     button.dataset.key = docKey(bill);
@@ -420,10 +473,17 @@ $("login").querySelector("form").addEventListener("submit", async (e) => {
 
 // ---------- Events ----------
 
-$("congress").addEventListener("change", () => loadBills({ reset: true }));
-$("type").addEventListener("change", () => loadBills({ reset: true }));
-$("filter").addEventListener("input", () => { if (state.bills.length) renderBills(); });
-$("more").addEventListener("click", () => loadBills());
+$("congress").addEventListener("change", () => {
+  $("search").value = ""; // choosing a Congress means browsing it
+  searchBills();
+  loadBills({ reset: true });
+});
+$("type").addEventListener("change", () => {
+  loadBills({ reset: true });
+  searchBills();
+});
+$("search").addEventListener("input", () => searchBills(400)); // wait for a pause in the typing
+$("more").addEventListener("click", () => searchText() ? searchBills() : loadBills());
 $("version").addEventListener("change", (e) => openDocument(state.doc, e.target.value));
 
 document.addEventListener("selectionchange", placeToolbar);

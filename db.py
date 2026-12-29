@@ -288,6 +288,17 @@ def save_bills(bills):
                 latest_action_date = excluded.latest_action_date, updated_at = excluded.updated_at""", rows)
 
 
+def find_bills(words, limit):
+    """Saved bills with every word in their title, newest first. Words must be letters and digits only."""
+    where = " AND ".join(f"lower(title) LIKE :w{i}" for i in range(len(words)))
+    with connect() as c:
+        rows = c.execute(f"""SELECT congress, type, number, title, latest_action, latest_action_date FROM bills
+                             WHERE {where} ORDER BY latest_action_date DESC LIMIT :limit""",
+                         {**{f"w{i}": f"%{word}%" for i, word in enumerate(words)}, "limit": limit}).fetchall()
+    return [{"congress": r["congress"], "type": r["type"], "number": r["number"], "title": r["title"],
+             "action": {"text": r["latest_action"], "actionDate": r["latest_action_date"]}} for r in rows]
+
+
 def _bill(congress, bill_type, number):
     return {"congress": int(congress), "type": bill_type, "number": int(number)}
 

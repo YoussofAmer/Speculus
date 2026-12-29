@@ -49,9 +49,16 @@ select, input, textarea, .status button, #more {
 }
 
 /* Document list */
-.filters { display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px; margin-bottom: 8px; }
-.filters select, #filter { width: 100%; min-width: 0; }
+.filters { display: grid; grid-template-columns: 1.2fr 1fr; gap: 8px; }
+.filters select, #search { width: 100%; min-width: 0; }
+#search { margin-bottom: 8px; }
+#suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#suggestions button { max-width: 100%; padding: 3px 9px; background: var(--page); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+#suggestions button:hover { background: var(--paper); }
 #bills ul { list-style: none; }
+#bills > ul { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; }
+#bills > ul > li:last-child button { border-bottom: 0; }
+#bills > ul button[aria-current="true"] { background: var(--page); }
 #bills summary { display: flex; align-items: baseline; gap: 8px; padding: 8px 16px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--line); }
 #bills summary::-webkit-details-marker { display: none; }
 #bills summary::before { content: "▸"; color: var(--muted); }
