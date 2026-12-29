@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
-<body data-pane="list">
+<body data-pane="reader">
   <nav class="panes" aria-label="Panels">
     <button type="button" data-show="list">Documents</button>
     <button type="button" data-show="reader">Reader</button>
@@ -62,7 +62,22 @@
       <p id="doc-stage" role="status" hidden></p>
     </header>
     <div class="scroll" id="doc-scroll" tabindex="0" aria-label="Document text">
-      <p id="doc-status" class="status" role="status">Choose a document from the list to read it here.</p>
+      <section id="welcome">
+        <h1>Read, annotate and discuss US bills</h1>
+        <p>Speculus is a place to talk politics with the actual text in front of you. Choose any bill from Congress since 1993,
+          highlight a passage, and see what people on the left, on the right and in the middle think of it.</p>
+        <p class="actions"><button type="button" id="browse">Browse bills</button>
+          <button type="button" id="continue" hidden></button>
+          <button type="button" id="join" hidden>Create an account</button></p>
+        <h2>How it works</h2>
+        <ul>
+          <li><b>Read the real thing.</b> Bills are split into sections you can fold, with the studies that committees cite.</li>
+          <li><b>Bring a source.</b> A note can only be made public with a link that backs it up.</li>
+          <li><b>See who trusts whom.</b> Votes are counted separately for left, moderate and conservative readers.</li>
+          <li><b>Stay anonymous.</b> Your username and politics are never shown to other people.</li>
+        </ul>
+      </section>
+      <p id="doc-status" class="status" role="status"></p>
       <div id="doc-text"></div>
     </div>
     <details id="studies" hidden>

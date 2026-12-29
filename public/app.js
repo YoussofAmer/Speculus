@@ -260,6 +260,7 @@ async function openDocument(bill, version, focusId) {
   state.sources = null;
   hideExpert();
   $("studies").hidden = $("experts").hidden = $("doc-stage").hidden = true;
+  $("welcome").hidden = true;
   state.openKey = docKey(bill);
   state.activeId = focusId ?? null;
   markOpenBill();
@@ -1261,5 +1262,16 @@ if (me) {
 loadBills({ reset: true });
 let last = null;
 try { last = JSON.parse(localStorage.getItem(LAST_KEY)); } catch {}
-if (last) openDocument(last, last.version);
-else showPane("list");
+$("continue").textContent = last ? `Continue reading ${label(last)}` : "";
+$("continue").hidden = !last;
+$("continue").addEventListener("click", () => openDocument(last, last.version));
+$("join").hidden = !!me;
+$("join").addEventListener("click", () => {
+  openLogin();
+  setLoginMode(true);
+});
+$("browse").addEventListener("click", () => {
+  showPane("list");
+  $("search").focus();
+});
+showPane("reader");
