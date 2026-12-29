@@ -11,6 +11,7 @@ GET /api/annotations?version=BILLS-119hr1enr        -> other people's public one
 PUT, DELETE /api/annotations/<id>                   -> save or delete one of yours
 PUT /api/votes/<annotation id>                      -> vote 1, -1 or 0 on a public one
 """
+import gzip
 import hashlib
 import hmac
 import html
@@ -20,7 +21,9 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,6 +67,10 @@ class ApiError(Exception):
 
 
 _cache = {}
+_requests = ThreadPoolExecutor(8)
+_refreshes = ThreadPoolExecutor(2)  # separate, because a refresh waits for _requests
+_refreshed = {}  # (congress, type, number) -> when its last refresh started
+_refresh_lock = threading.Lock()
 
 
 def fetch(url, headers=None):
@@ -137,15 +144,6 @@ def text_versions(data):
     return versions
 
 
-def document_text(version):
-    # A published version never changes, so one download is enough.
-    text = db.get_text(version["id"])
-    if text is None:
-        text = download_text(version)
-        db.save_text(version["id"], text)
-    return text
-
-
 def download_text(version):
     # GovInfo publishes the same files, so use it if Congress.gov blocks us.
     mirror = f"https://www.govinfo.gov/content/pkg/{version['id']}/html/{version['id']}.htm"
@@ -161,26 +159,61 @@ def download_text(version):
     raise ApiError(502, "The text of this document could not be downloaded. Try again shortly.")
 
 
-def get_document(congress, bill_type, number, wanted):
+def download_document(congress, bill_type, number, wanted=None):
+    """Asks Congress.gov about a bill and saves the answer. Returns the same as db.saved_document."""
     path = f"bill/{congress}/{bill_type}/{number}"
+    text_request = _requests.submit(congress_api, f"{path}/text")  # at the same time as the next one
     bill = congress_api(path)["bill"]
-    versions = text_versions(congress_api(f"{path}/text"))
-    db.save_bills([{"congress": congress, "type": bill_type, "number": number,
-                    "title": bill.get("title", "Untitled"), "action": bill.get("latestAction") or {}}])
-    if bill.get("policyArea"):
-        db.save_policy_area(congress, bill_type, number, bill["policyArea"].get("name"))
-    db.save_versions(congress, bill_type, number, versions)
+    versions = text_versions(text_request.result())
+    title = bill.get("title", "Untitled")
     current = next((v for v in versions if v["id"] == wanted), None) if wanted else \
         (versions[0] if versions else None)
     if wanted and not current:
         raise ApiError(404, "That version of the document is not available.")
+    text = new_text = None
+    if current:
+        # A published version never changes, so one download is enough.
+        text = db.get_text(current["id"])
+        if text is None:
+            text = new_text = download_text(current)
+    db.save_document(congress, bill_type, number, title, bill.get("latestAction") or {},
+                     (bill.get("policyArea") or {}).get("name"), versions, current and current["id"], new_text)
+    return title, versions, current, text
+
+
+def refresh_later(*bill):
+    """Updates a saved bill in the background, at most once every CACHE_SECONDS."""
+    with _refresh_lock:
+        if time.time() - _refreshed.get(bill, 0) < CACHE_SECONDS:
+            return
+        if len(_refreshed) >= 10 * CACHE_ENTRIES:
+            _refreshed.clear()
+        _refreshed[bill] = time.time()
+    _refreshes.submit(refresh, *bill)
+
+
+def refresh(*bill):
+    try:
+        download_document(*bill)
+    except Exception as error:  # the visitor already has the saved copy
+        print(f"Could not refresh {'/'.join(bill)}: {error}", file=sys.stderr, flush=True)
+
+
+def get_document(congress, bill_type, number, wanted):
+    if wanted and not re.fullmatch(r"[\w-]{1,80}", wanted):
+        raise ApiError(400, "Invalid version.")
+    # Congress.gov is slow, so show the saved copy and look for news afterwards.
+    found = db.saved_document(congress, bill_type, number, wanted)
+    if found:
+        refresh_later(congress, bill_type, number)
+    title, versions, current, text = found or download_document(congress, bill_type, number, wanted)
     return {
         "congress": congress, "type": bill_type, "number": number,
-        "title": bill.get("title", "Untitled"),
+        "title": title,
         "versions": [{k: v[k] for k in ("id", "name", "date")} for v in versions],
         "version": current and current["id"],
         "sourceUrl": current and current["url"],
-        "text": current and document_text(current),
+        "text": text,
     }
 
 
@@ -402,7 +435,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_json(self, status, data):
         body = json.dumps(data).encode()
+        compress = len(body) > 1000 and "gzip" in self.headers.get("Accept-Encoding", "")
+        if compress:
+            body = gzip.compress(body, 5)
         self.send_response(status)
+        self.send_header("Vary", "Accept-Encoding")
+        if compress:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         if self.new_cookie:
