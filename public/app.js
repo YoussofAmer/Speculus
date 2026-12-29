@@ -542,6 +542,16 @@ function editedLabel(a) {
   if (a.editedAt) node.append("Edited ", el("time", { dateTime: a.editedAt, textContent: when(a.editedAt) }));
   return node;
 }
+/** Why a change to your public note was refused, such as a swear word. */
+function problemLabel(a) {
+  const node = el("p", { className: "error problem", textContent: store.problemWith(a.id) ?? "" });
+  node.setAttribute("role", "alert");
+  return node;
+}
+store.onProblem((a, madePrivate) => {
+  if (madePrivate) renderAnnotations();
+  else cardFor(a.id)?.querySelector(".problem")?.replaceWith(problemLabel(a));
+});
 store.onEdited((a) => cardFor(a.id)?.querySelector(".edited")?.replaceWith(editedLabel(a)));
 
 /** Upvotes are also votes on how trustworthy the author is, so they feed the trust score. */
@@ -627,7 +637,7 @@ function annotationCard(a) {
     renderAnnotations();
   });
 
-  const card = el("article", { className: a.color }, quote, note, editedLabel(a));
+  const card = el("article", { className: a.color }, quote, note, problemLabel(a), editedLabel(a));
   if (uncited) card.append(el("p", { className: "detail", textContent: "Public notes now need a source. Add one to edit this note." }));
   if (a.status === "hidden") card.append(el("p", { className: "detail", textContent: "A moderator hid this note. Only you can see it." }));
   card.append(sources.node, el("div", { className: "actions" }, share, lock, recolor, remove));

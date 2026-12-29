@@ -46,6 +46,7 @@ import auth
 import bill_status
 import categories
 import db
+import profanity
 import sources
 
 ROOT = Path(__file__).resolve().parent
@@ -62,6 +63,7 @@ CACHE_ENTRIES = 200
 MAX_BODY = 10_000_000
 MAX_SOURCES = 20  # per note
 MAX_COMMENT = 2000  # characters
+MAX_PUBLIC_NOTE = 20_000  # characters
 MAX_DETAILS = 500  # characters in a report
 REPORT_REASONS = {"abuse", "threat", "private", "false", "spam", "other"}  # app.js has their names
 SIGNUPS_PER_DAY = 5  # per network address, when public
@@ -83,9 +85,10 @@ def load_env():
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code  # lets the page tell some errors apart
 
 
 _cache = {}
@@ -461,7 +464,18 @@ def check_annotation(a, annotation_id):
         a["quote"] = units[a["start"] * 2:a["end"] * 2].decode("utf-16-le", "replace")
     elif a["status"] == "published":
         raise ApiError(400, "Open the document before making this note public.")
+    if a["status"] == "published":
+        if len(a["note"]) > MAX_PUBLIC_NOTE:
+            raise ApiError(400, f"Public notes can have up to {MAX_PUBLIC_NOTE:,} characters.", "wording")
+        check_wording(a["note"], *(s["title"] for s in a["sources"]), links=[s["url"] for s in a["sources"]])
     return a
+
+
+def check_wording(*texts, links=()):
+    """Refuses swear words and slurs in what other people will see. The quote is the bill's own text."""
+    found = next(filter(None, [*map(profanity.find, texts), *map(profanity.find_in_link, links)]), None)
+    if found:
+        raise ApiError(400, f"Swear words and slurs can't be posted. Please take out “{found}”.", "wording")
 
 
 def check_sources(sources):
@@ -489,6 +503,7 @@ def check_comment(data):
         raise ApiError(400, "Write a comment first.")
     if len(text) > MAX_COMMENT:
         raise ApiError(400, f"Comments can have up to {MAX_COMMENT} characters.")
+    check_wording(text)
     return text.strip()
 
 
@@ -533,7 +548,7 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             status, data = 200, action(url)
         except ApiError as error:
-            status, data = error.status, {"error": str(error)}
+            status, data = error.status, {"error": str(error), **({"code": error.code} if error.code else {})}
         except db.Refused as error:
             status, data = 403, {"error": str(error)}
         except db.Errors as error:

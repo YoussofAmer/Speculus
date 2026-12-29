@@ -23,12 +23,17 @@ let sending = null;
 let timer;
 let failing = false;
 let editListener = () => {};
+let problemListener = () => {};
+const savedStatus = new Map(); // id -> status on the server
+const problems = new Map(); // id -> why the words of a public note were not saved
 const tabs = new BroadcastChannel("congress-reader:annotations");
 
 async function request(url, options) {
   const response = await fetch(url, options);
   if (response.ok) return response.json();
-  const error = new Error((await response.json().catch(() => ({}))).error ?? "Something went wrong.");
+  const data = await response.json().catch(() => ({}));
+  const error = new Error(data.error ?? "Something went wrong.");
+  error.wording = data.code === "wording"; // the words must change before this can be public
   error.loggedOut = response.status === 401;
   error.rejected = response.status >= 400 && response.status < 500 && !error.loggedOut; // retrying will not help
   throw error;
@@ -61,13 +66,21 @@ async function flush() {
       unsaved.delete(id);
       sending = id;
       try {
+        const status = items.find((a) => a.id === id)?.status;
         const { editedAt } = await send(id);
+        savedStatus.set(id, status);
         const item = items.find((a) => a.id === id);
+        // The private save after a refused publication keeps its message, until the note changes.
+        if (status === "published" && problems.delete(id) && item) problemListener(item, false);
         if (item && editedAt) {
           item.editedAt = editedAt;
           editListener(item);
         }
       } catch (error) {
+        if (error.wording) {
+          refuseWords(id, error.message);
+          continue;
+        }
         if (!error.rejected) unsaved.add(id);
         throw error;
       } finally {
@@ -90,6 +103,20 @@ async function flush() {
   }
 }
 
+/** The server did not accept the words of a public note. If it was only now being published, it stays private. */
+function refuseWords(id, message) {
+  const item = items.find((a) => a.id === id);
+  if (!item) return;
+  const wasPublic = savedStatus.get(id) === "published";
+  problems.set(id, wasPublic ? `Not saved. ${message} Readers still see the last version.` : `Still private. ${message}`);
+  if (!wasPublic) {
+    item.status = "draft";
+    unsaved.add(id); // the private note itself is fine
+    schedule(SAVE_DELAY);
+  }
+  problemListener(item, !wasPublic);
+}
+
 /** Reads everything from the server, keeping local changes that are not saved yet. */
 export async function refresh() {
   let saved, before;
@@ -97,6 +124,7 @@ export async function refresh() {
     before = revision;
     saved = await request(URL_BASE);
   } while (before !== revision);
+  for (const a of saved) savedStatus.set(a.id, a.status);
   const isLocal = (a) => unsaved.has(a.id) || a.id === sending;
   items = [...saved.filter((a) => !isLocal(a)), ...items.filter(isLocal)];
 }
@@ -178,6 +206,8 @@ export function add(data) {
 }
 
 export function update(id, changes) {
+  const item = items.find((a) => a.id === id);
+  if (item?.status !== "published" && problems.delete(id)) problemListener(item, false);
   items = items.map((a) => (a.id === id ? { ...a, ...changes } : a));
   changed(id);
 }
@@ -190,6 +220,14 @@ export function remove(id) {
 /** Calls back with one of your notes after the server has marked it as edited. */
 export function onEdited(callback) {
   editListener = callback;
+}
+
+/** Why the last change to a note was not saved, or undefined. */
+export const problemWith = (id) => problems.get(id);
+
+/** Calls back with one of your notes when that changes, and whether its status went back to private. */
+export function onProblem(callback) {
+  problemListener = callback;
 }
 
 // Keep other open tabs in step.
