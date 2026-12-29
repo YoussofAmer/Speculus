@@ -74,8 +74,8 @@
   <aside class="notes" aria-label="Annotations">
     <header>
       <div id="account"></div>
-      <h2>Annotations</h2>
-      <div class="scope" role="group" aria-label="Show annotations from">
+      <h2 id="notes-title">Annotations</h2>
+      <div class="scope" id="scope" role="group" aria-label="Show annotations from">
         <button type="button" data-scope="document" aria-pressed="true">This document</button>
         <button type="button" data-scope="all" aria-pressed="false">All documents</button>
       </div>
@@ -83,6 +83,11 @@
     <div class="scroll">
       <p id="notes-status" class="status" role="status"></p>
       <div id="annotations"></div>
+      <div id="inbox" hidden>
+        <div class="actions"><button type="button" id="inbox-read" hidden>Mark all as read</button></div>
+        <p id="inbox-status" class="status" role="status"></p>
+        <ul id="inbox-list"></ul>
+      </div>
     </div>
   </aside>
 
@@ -122,7 +127,7 @@
   <dialog id="delete-account" aria-labelledby="delete-title">
     <form>
       <h2 id="delete-title">Delete your account?</h2>
-      <p>This permanently deletes your username, party, notes, trust score and every vote you cast. It can't be undone.</p>
+      <p>This permanently deletes your username, party, notes, comments, trust score and every vote you cast. Other people's comments on your notes are deleted too. It can't be undone.</p>
       <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
       <p id="delete-error" class="error" role="alert"></p>
       <div class="actions">

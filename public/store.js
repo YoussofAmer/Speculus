@@ -3,7 +3,9 @@
 //
 // Annotation: { id, doc: {congress, type, number, title}, version,
 //               start, end, quote, color: "red" | "blue", note,
-//               status: "draft" | "published" | "hidden", createdAt }
+//               status: "draft" | "published" | "hidden", createdAt,
+//               sources: [{url, title}], locked }
+// The server adds votes (up minus down) and comments (how many), and ignores changes to them.
 // Other people's public annotations also have score: {blue, purple, red} and myVote,
 // and never say who wrote them.
 // start/end are character offsets into that version's text.
@@ -83,7 +85,7 @@ async function flush() {
 }
 
 /** Reads everything from the server, keeping local changes that are not saved yet. */
-async function refresh() {
+export async function refresh() {
   let saved, before;
   do {
     before = revision;
@@ -106,7 +108,7 @@ async function importOld() {
   let rejected = 0;
   for (const a of old) {
     if (known.has(a.id)) continue;
-    items.push(a);
+    items.push({ sources: [], locked: false, votes: 0, comments: 0, ...a });
     try {
       await send(a.id);
     } catch (error) {
@@ -136,6 +138,7 @@ export async function settle() {
 
 export async function loadPublic(version) {
   const loaded = version ? await request(`${URL_BASE}?${new URLSearchParams({ version })}`) : [];
+  loaded.sort((a, b) => b.votes - a.votes || a.start - b.start);
   return () => { others = loaded; }; // the caller applies it if the document is still open
 }
 
@@ -144,16 +147,21 @@ export async function vote(id, value) {
   await request(`/api/votes/${encodeURIComponent(id)}`,
     { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) });
   // The same author can have several notes here, so read all the scores again.
-  if (target) (await loadPublic(target.version))();
+  if (!target) return;
+  const order = new Map(others.map((a, i) => [a.id, i]));
+  (await loadPublic(target.version))();
+  // Keep the order until the document is opened again, so notes do not jump away from the pointer.
+  others.sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
 }
 
 const byPosition = (list, version) => list.filter((a) => a.version === version).sort((a, b) => a.start - b.start);
 export const all = () => items;
 export const forVersion = (version) => byPosition(items, version);
 export const publicFor = (version) => byPosition(others, version);
+export const rankedFor = (version) => others.filter((a) => a.version === version); // most votes first
 
 export function add(data) {
-  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", status: "draft", createdAt: new Date().toISOString(), ...data };
+  const annotation = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), note: "", status: "draft", sources: [], locked: false, votes: 0, comments: 0, createdAt: new Date().toISOString(), ...data };
   items.push(annotation);
   changed(annotation.id);
   return annotation;

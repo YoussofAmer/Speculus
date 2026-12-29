@@ -502,9 +502,11 @@ function renderAnnotations() {
     }
     nodes.push(annotationCard(a));
   }
-  const shared = everything || !state.doc?.version ? [] : store.publicFor(state.doc.version);
-  if (shared.length) nodes.push(el("h3", { textContent: "Public notes" }), ...shared.map(publicCard));
+  const shared = everything || !state.doc?.version ? [] : store.rankedFor(state.doc.version);
+  if (shared.length) nodes.push(el("h3", { textContent: "Public notes, most upvoted first" }), ...shared.map(publicCard));
+  const focused = document.activeElement;
   $("annotations").replaceChildren(...nodes);
+  if (focused !== document.activeElement && $("annotations").contains(focused)) focused.focus({ preventScroll: true });
   $("notes-status").textContent = items.length || shared.length ? ""
     : !me ? "Log in to highlight text and add notes. Public notes for the open document appear here."
     : everything ? "You have no annotations yet."
@@ -521,48 +523,62 @@ function quoteButton(a) {
   return quote;
 }
 
+const signed = (n) => (n > 0 ? `+${n}` : String(n).replace("-", "−"));
+const when = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
 /** Three totals, one per party: votes for minus votes against from that party's users. */
 function scoreView(score) {
   const names = { blue: "Left", purple: "Moderate", red: "Conservative" };
   const view = el("span", { className: "score", title: "Trust score: votes for minus votes against, by the voters' party" });
   for (const [color, name] of Object.entries(names)) {
-    const n = score[color];
-    view.append(el("span", { className: color }, `${name} `, el("b", { textContent: n > 0 ? `+${n}` : String(n).replace("-", "−") })));
+    view.append(el("span", { className: color }, `${name} `, el("b", { textContent: signed(score[color]) })));
   }
   return view;
 }
 
-/** Someone else's note. The server sends only the author's trust score, never who they are. */
-function publicCard(a) {
-  const actions = el("div", { className: "actions" });
-  for (const [value, text] of [[1, "Trustworthy"], [-1, "Not trustworthy"]]) {
-    const button = el("button", { type: "button", textContent: text });
+/** Upvotes are also votes on how trustworthy the author is, so they feed the trust score. */
+function voteView(a) {
+  const total = el("b", { textContent: signed(a.votes) });
+  const view = el("div", { className: "votes" });
+  for (const [value, arrow, text] of [[1, "▲", "Upvote"], [-1, "▼", "Downvote"]]) {
+    const button = el("button", { type: "button", textContent: arrow, title: `${text}: counts toward the author's trust score` });
+    button.setAttribute("aria-label", text);
     button.setAttribute("aria-pressed", a.myVote === value);
     button.addEventListener("click", async () => {
       if (!me) return openLogin();
-      for (const b of actions.children) b.disabled = true;
+      for (const b of view.querySelectorAll("button")) b.disabled = true;
       try {
         await store.vote(a.id, a.myVote === value ? 0 : value);
       } catch (error) {
         alert(`Your vote was not saved: ${error.message}`);
       }
       renderAnnotations();
+      cardFor(a.id)?.querySelector(`.votes [aria-label="${text}"]`)?.focus({ preventScroll: true });
     });
-    actions.append(button);
+    view.append(button);
   }
+  view.children[0].after(total);
+  return view;
+}
+
+/** Someone else's note. The server sends only the author's trust score, never who they are. */
+function publicCard(a) {
   const card = el("article", { className: a.color }, quoteButton(a),
-    el("p", { className: "note", textContent: a.note }), scoreView(a.score), actions);
+    el("p", { className: "note", textContent: a.note }), sourceList(a.sources), scoreView(a.score), voteView(a), threadView(a, false));
   card.dataset.id = a.id;
   return card;
 }
 
 function annotationCard(a) {
   const quote = quoteButton(a);
+  const published = a.status === "published";
+  const uncited = published && !a.sources.length; // made public before sources were required
 
-  const note = el("textarea", { value: a.note, rows: 2, placeholder: "Add a note" });
+  const note = el("textarea", { value: a.note, rows: 2, placeholder: "Add a note", readOnly: uncited });
   note.setAttribute("aria-label", "Note");
   note.addEventListener("input", () => store.update(a.id, { note: note.value }));
   note.addEventListener("focus", () => { state.activeId = a.id; markActive(); });
+  const sources = sourceEditor(a);
 
   const other = a.color === "red" ? "blue" : "red";
   const recolor = el("button", { type: "button", textContent: `Change to ${other}` });
@@ -571,33 +587,348 @@ function annotationCard(a) {
     renderHighlights();
     renderAnnotations();
   });
-  const share = el("button", { type: "button", textContent: a.status === "published" ? "Make private" : "Make public" });
-  share.title = a.status === "published" ? "Only you will see this note" : "Everyone will see this note with your trust score, but not your name";
+  const share = el("button", { type: "button", textContent: published ? "Make private" : "Make public" });
+  share.title = published ? "Only you will see this note and its comments"
+    : "Everyone will see this note with your trust score, but not your name. It needs at least one source.";
   share.hidden = a.status === "hidden"; // hidden by a moderator
   share.addEventListener("click", () => {
-    store.update(a.id, { status: a.status === "published" ? "draft" : "published" });
+    if (!published && !a.sources.length) return sources.ask("Add at least one source before making this note public.");
+    store.update(a.id, { status: published ? "draft" : "published" });
+    renderAnnotations();
+  });
+  const lock = el("button", { type: "button", textContent: a.locked ? "Unlock comments" : "Lock comments", hidden: !published });
+  lock.title = a.locked ? "Let people comment again" : "Stop new comments and edits. Existing comments stay visible.";
+  lock.addEventListener("click", () => {
+    store.update(a.id, { locked: !a.locked });
     renderAnnotations();
   });
   const remove = el("button", { type: "button", textContent: "Delete" });
   remove.addEventListener("click", () => {
     const current = store.all().find((item) => item.id === a.id);
-    if (current?.note.trim() && !confirm("Delete this highlight and its note?")) return;
+    const question = current?.comments ? "Delete this highlight, its note and everyone's comments on it?" : "Delete this highlight and its note?";
+    if ((current?.note.trim() || current?.comments) && !confirm(question)) return;
     store.remove(a.id);
     renderHighlights();
     renderAnnotations();
   });
 
-  const card = el("article", { className: a.color }, quote, note, el("div", { className: "actions" }, share, recolor, remove));
+  const card = el("article", { className: a.color }, quote, note);
+  if (uncited) card.append(el("p", { className: "detail", textContent: "Public notes now need a source. Add one to edit this note." }));
+  card.append(sources.node, el("div", { className: "actions" }, share, lock, recolor, remove));
+  if (published) card.append(el("p", { className: "detail", textContent: `Votes: ${signed(a.votes)}` }));
+  if (published || a.comments) card.append(threadView(a, true));
   card.dataset.id = a.id;
   return card;
 }
+
+// ---------- Sources ----------
+
+/** A link to a source. The real site name is always shown, because the title is the author's own words. */
+function sourceLink({ url, title }) {
+  let site = "";
+  try {
+    const parsed = new URL(url);
+    if (/^https?:$/.test(parsed.protocol)) site = parsed.hostname.replace(/^www\./, "");
+  } catch {}
+  if (!site) return el("span", { textContent: title || url });
+  const link = el("a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow ugc", textContent: title || url });
+  return el("span", {}, link, title ? el("span", { className: "detail", textContent: ` ${site}` }) : "");
+}
+
+function sourceList(sources) {
+  if (!sources.length) return el("p", { className: "detail", textContent: "No source listed. This note is from before sources were required." });
+  return el("div", { className: "sources" }, el("p", { className: "detail", textContent: "Sources" }),
+    el("ol", {}, ...sources.map((s) => el("li", {}, sourceLink(s)))));
+}
+
+/** The full address, or null if it is not an ordinary web link. server.py checks this again. */
+function webAddress(text) {
+  try {
+    const url = new URL(/^https?:/i.test(text) ? text : `https://${text}`);
+    return /\.[^.]/.test(url.hostname) && !url.username && !url.password && url.href.length <= 2000 ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// These parts of a card hold half-typed text, so they are kept and moved when the cards are drawn again.
+const sourceEditors = new Map();
+const threads = new Map();
+
+function sourceEditor(a) {
+  if (!sourceEditors.has(a.id)) sourceEditors.set(a.id, makeSourceEditor(a.id));
+  const editor = sourceEditors.get(a.id);
+  editor.update();
+  return editor;
+}
+
+function makeSourceEditor(id) {
+  const summary = el("summary");
+  const list = el("ol");
+  const url = el("input", { type: "text", inputMode: "url", placeholder: "Link to the source", maxLength: 2000, autocomplete: "off" });
+  const title = el("input", { type: "text", placeholder: "Title (optional)", maxLength: 300, autocomplete: "off" });
+  url.setAttribute("aria-label", "Link to the source");
+  title.setAttribute("aria-label", "Title of the source, optional");
+  const error = el("p", { className: "error" });
+  error.setAttribute("role", "alert");
+  const form = el("form", {}, url, title, error,
+    el("div", { className: "actions" }, el("button", { type: "submit", textContent: "Add source" })));
+  const node = el("details", { className: "sources" }, summary, list, form);
+  const current = () => store.all().find((item) => item.id === id);
+
+  const change = (sources) => {
+    error.textContent = "";
+    store.update(id, { sources });
+    renderAnnotations();
+  };
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const address = webAddress(url.value.trim());
+    const { sources } = current();
+    if (!address) error.textContent = "Enter a web link, such as https://www.congress.gov/…";
+    else if (sources.some((s) => s.url === address)) error.textContent = "That source is already listed.";
+    else if (sources.length >= 20) error.textContent = "A note can have up to 20 sources.";
+    else {
+      change([...sources, { url: address, title: title.value.trim() }]);
+      form.reset();
+    }
+    url.focus({ preventScroll: true });
+  });
+
+  return {
+    node,
+    ask(message) {
+      node.open = true;
+      error.textContent = message;
+      url.focus();
+    },
+    update() {
+      const { sources, status } = current();
+      summary.textContent = `Sources (${sources.length})${sources.length ? "" : " – needed to make it public"}`;
+      list.replaceChildren(...sources.map((source) => {
+        const remove = el("button", { type: "button", textContent: "Remove" });
+        remove.setAttribute("aria-label", `Remove source ${source.title || source.url}`);
+        remove.addEventListener("click", () => {
+          if (status === "published" && sources.length === 1) {
+            error.textContent = "A public note needs a source. Add another one first, or make the note private.";
+          } else change(sources.filter((s) => s !== source));
+        });
+        return el("li", {}, sourceLink(source), " ", remove);
+      }));
+    },
+  };
+}
+
+// ---------- Comments ----------
+
+function threadView(a, own) {
+  if (!threads.has(a.id)) threads.set(a.id, makeThread(a.id, own));
+  const thread = threads.get(a.id);
+  thread.update(a);
+  return thread.node;
+}
+
+/** The collapsible comments on one note. They are loaded when it is opened. */
+function makeThread(id, own) {
+  const url = `/api/comments/${encodeURIComponent(id)}`;
+  let note; // the annotation as last drawn
+  let comments = null;
+  let editing = null; // {id, text} of the comment being changed
+
+  const summary = el("summary");
+  const list = el("ul");
+  const info = el("p", { className: "detail" });
+  const error = el("p", { className: "error" });
+  error.setAttribute("role", "alert");
+  const text = el("textarea", { rows: 2, maxLength: 2000, placeholder: "Add a comment" });
+  text.setAttribute("aria-label", "Comment");
+  const form = el("form", {}, text, el("div", { className: "actions" }, el("button", { type: "submit", textContent: "Post comment" })));
+  const logIn = el("button", { type: "button", textContent: "Log in to comment" });
+  logIn.addEventListener("click", openLogin);
+  const node = el("details", { className: "thread" }, summary, list, info, error, form, el("div", { className: "actions" }, logIn));
+
+  /** Runs one request and shows the comments it returns. True if it worked. */
+  async function run(method, address, data) {
+    const buttons = [...node.querySelectorAll("button")];
+    for (const b of buttons) b.disabled = true;
+    try {
+      const found = method === "GET" ? await getJson(address) : await sendJson(method, address, data);
+      comments = found.comments;
+      if (!own) note = { ...note, locked: found.locked };
+      error.textContent = "";
+      return true;
+    } catch (problem) {
+      error.textContent = problem.message;
+      return false;
+    } finally {
+      for (const b of buttons) b.disabled = false;
+      draw();
+    }
+  }
+
+  const load = () => run("GET", url);
+  const isOpen = () => note.status === "published" && !note.locked;
+
+  function draw() {
+    summary.textContent = `Comments (${comments ? comments.length : note.comments})`;
+    list.replaceChildren(...(comments ?? []).map(commentView));
+    form.hidden = !me || !isOpen();
+    logIn.hidden = !!me || !isOpen();
+    info.textContent = note.status !== "published" ? "This note is private, so only you can see these comments."
+      : note.locked ? (own ? "You locked the comments." : "The author locked the comments.")
+      : comments && !comments.length ? "No comments yet." : "";
+  }
+
+  function commentView(c) {
+    const item = el("li", {}, el("p", { className: "detail" },
+      el("b", { textContent: (c.speaker ? `Reader ${c.speaker}` : "Note's author") + (c.mine ? " (you)" : "") }),
+      ` · ${when(c.createdAt)}${c.edited ? " · edited" : ""}`));
+    if (editing?.id === c.id) {
+      const box = el("textarea", { value: editing.text, rows: 2, maxLength: 2000 });
+      box.setAttribute("aria-label", "Edit your comment");
+      box.addEventListener("input", () => { editing.text = box.value; });
+      const save = el("button", { type: "button", textContent: "Save" });
+      save.addEventListener("click", async () => {
+        const before = editing;
+        editing = null;
+        if (!(await run("PUT", `${url}/${c.id}`, { text: before.text }))) { editing = before; draw(); }
+      });
+      const cancel = el("button", { type: "button", textContent: "Cancel" });
+      cancel.addEventListener("click", () => { editing = null; draw(); });
+      item.append(box, el("div", { className: "actions" }, save, cancel));
+      return item;
+    }
+    item.append(el("p", { className: "note", textContent: c.text }));
+    const actions = el("div", { className: "actions" });
+    if (c.mine && isOpen()) {
+      const edit = el("button", { type: "button", textContent: "Edit" });
+      edit.addEventListener("click", () => {
+        editing = { id: c.id, text: c.text };
+        draw();
+        list.querySelector("textarea")?.focus();
+      });
+      actions.append(edit);
+    }
+    if (c.mine || own) {
+      const remove = el("button", { type: "button", textContent: "Delete" });
+      remove.addEventListener("click", () => confirm("Delete this comment?") && run("DELETE", `${url}/${c.id}`));
+      actions.append(remove);
+    }
+    if (actions.children.length) item.append(actions);
+    return item;
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!text.value.trim()) return;
+    if (await run("POST", url, { text: text.value })) text.value = "";
+    text.focus({ preventScroll: true });
+  });
+  node.addEventListener("toggle", () => node.open && load());
+
+  return { node, load, update(a) { note = a; draw(); } };
+}
+
+// ---------- Inbox ----------
+
+const INBOX_EVERY = 120_000;
+const IDLE_AFTER = 300_000; // stop asking when nobody is there, so the free server and database can sleep
+let inbox = { loaded: false, unread: 0, items: [] };
+let inboxChecked = 0;
+let lastActive = Date.now();
+
+const inboxButton = el("button", { type: "button", id: "inbox-button" });
+inboxButton.addEventListener("click", () => {
+  showInbox($("inbox").hidden);
+  if (!$("inbox").hidden) loadInbox(true);
+});
+
+function showInbox(open) {
+  $("inbox").hidden = !open;
+  $("annotations").hidden = $("notes-status").hidden = $("scope").hidden = open;
+  $("notes-title").textContent = open ? "Inbox" : "Annotations";
+  drawInbox();
+}
+
+async function loadInbox(asked = false) {
+  if (!me) return;
+  inboxChecked = Date.now();
+  const newest = inbox.items[0]?.id ?? 0;
+  const first = !inbox.loaded;
+  try {
+    inbox = { ...await getJson("/api/notifications"), loaded: true };
+  } catch (error) {
+    if (asked) $("inbox-status").textContent = error.message;
+    return;
+  }
+  drawInbox();
+  const fresh = first ? [] : inbox.items.filter((n) => n.id > newest);
+  for (const n of fresh) if (threads.get(n.annotation)?.node.open) threads.get(n.annotation).load();
+  // Bring the counts on your own notes up to date, unless you are typing in one.
+  if (fresh.length && !$("annotations").contains(document.activeElement)) store.refresh().then(renderAnnotations, () => {});
+}
+
+async function markRead(data) {
+  try {
+    inbox = { ...await sendJson("PUT", "/api/notifications", data), loaded: true };
+    drawInbox();
+  } catch (error) {
+    $("inbox-status").textContent = error.message;
+  }
+}
+
+function drawInbox() {
+  const open = !$("inbox").hidden;
+  const unread = inbox.unread ? ` (${inbox.unread})` : "";
+  inboxButton.textContent = open ? "Back to annotations" : `Inbox${unread}`;
+  inboxButton.classList.toggle("unread", !open && inbox.unread > 0);
+  document.querySelector('[data-show="notes"]').textContent = `Annotations${unread}`;
+  $("inbox-read").hidden = !inbox.unread;
+  $("inbox-status").textContent = inbox.items.length ? ""
+    : inbox.loaded ? "Nothing yet. Comments and upvotes on your public notes appear here." : "Loading…";
+  $("inbox-list").replaceChildren(...inbox.items.map((n) => {
+    const what = n.kind === "reply" ? `Reader ${n.speaker} commented: ${n.text}`
+      : `${n.upvotes} ${n.upvotes === 1 ? "person has" : "people have"} upvoted your note`;
+    const button = el("button", { type: "button", className: n.read ? "" : "unread" },
+      el("span", { className: "what", textContent: what }),
+      el("span", { className: "detail", textContent: `${label(n.doc)} · “${n.quote.replace(/\s+/g, " ").trim()}”` }),
+      el("span", { className: "detail", textContent: when(n.createdAt) + (n.read ? "" : " · new") }));
+    button.addEventListener("click", () => openNotification(n));
+    return el("li", {}, button);
+  }));
+}
+$("inbox-read").addEventListener("click", () => markRead({ upTo: inbox.items[0].id }));
+
+async function openNotification(n) {
+  if (!n.read) markRead({ id: n.id });
+  showInbox(false);
+  if (state.doc?.version === n.version) revealHighlight(n.annotation);
+  else await openDocument(n.doc, n.version, n.annotation);
+  if (state.doc?.version !== n.version) return; // it failed to open, or another document was chosen
+  showPane("notes");
+  const thread = threads.get(n.annotation);
+  if (n.kind === "reply" && thread) {
+    if (thread.node.open) thread.load();
+    thread.node.open = true; // this loads the comments
+  }
+  cardFor(n.annotation)?.scrollIntoView({ block: "nearest" });
+}
+
+for (const event of ["pointerdown", "keydown", "wheel"]) {
+  addEventListener(event, () => { lastActive = Date.now(); }, { passive: true });
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && Date.now() - inboxChecked > 60_000) loadInbox();
+});
+setInterval(() => { if (!document.hidden && Date.now() - lastActive < IDLE_AFTER) loadInbox(); }, INBOX_EVERY);
 
 // ---------- Account ----------
 
 const accountTabs = new BroadcastChannel("congress-reader:account");
 accountTabs.onmessage = async () => { if (await store.settle()) location.reload(); };
-const postJson = (url, data) =>
-  getJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+const sendJson = (method, url, data) =>
+  getJson(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data ?? {}) });
+const postJson = (url, data) => sendJson("POST", url, data);
 
 function accountChanged() {
   accountTabs.postMessage("changed");
@@ -610,7 +941,7 @@ function renderAccount() {
   if (!me) return $("account").replaceChildren(button);
   const remove = el("button", { type: "button", textContent: "Delete account" });
   remove.addEventListener("click", () => { $("delete-error").textContent = ""; $("delete-account").showModal(); });
-  $("account").replaceChildren(el("strong", { textContent: me.username }), button, remove, scoreView(me.score));
+  $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, button, remove, scoreView(me.score));
 }
 
 $("delete-cancel").addEventListener("click", () => $("delete-account").close());
@@ -747,6 +1078,10 @@ try {
 }
 renderAccount();
 renderAnnotations();
+if (me) {
+  drawInbox();
+  loadInbox();
+}
 loadBills({ reset: true });
 let last = null;
 try { last = JSON.parse(localStorage.getItem(LAST_KEY)); } catch {}

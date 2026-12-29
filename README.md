@@ -25,13 +25,13 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 
 ## Files
 
-- `server.py`: serves `public/`, proxies the API (keeping the key off the page), fetches document text and handles accounts, annotations and votes
+- `server.py`: serves `public/`, proxies the API (keeping the key off the page), fetches document text and handles accounts, annotations, votes, comments and the inbox
 - `categories.py`: the categories and the words that sort bills into them; edit the words to tune it
 - `bill_status.py`: works out how far a bill got (introduced, passed, vetoed...) for the coloured tags
 - `sources.py`: reads committee reports for the studies they cite and how they explain each section of a bill
 - `title_words.txt`: words and word pairs common in bill titles, used for search suggestions; `make_title_words.py` rebuilds it
 - `auth.py`: password hashing, session tokens and login throttling
-- `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query
+- `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`, `comments`, `notifications`) and every query
 - `public/app.js`: the three panels and their events
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
 - `public/layout.js`: finds the paragraphs, headings and tables in a bill's plain text
@@ -45,7 +45,12 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   That needs the driver in `requirements.txt`; if you installed it in `.venv`, start with `.venv/bin/python server.py`.
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left (blue),
-  moderate (purple) and conservative (red) voters.
+  moderate (purple) and conservative (red) voters. Upvotes and downvotes on notes are those votes.
+- A note needs at least one source (a web link) before it can be public. The server checks that it is a link,
+  not that the page supports the note. Notes that were public before this rule stay, marked as having no source.
+- Comments need no source and are anonymous too: people are "Reader 1", "Reader 2" within one note. Only the writer
+  can edit a comment. The note's author can delete any comment on it, or lock them all. Limit: 20 per person per 10 minutes.
+- The inbox lists comments and upvotes on your notes. An open page checks every 2 minutes while someone is using it.
 - `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 5 new accounts per
   network address per day. There is no password reset yet.
 - Annotations belong to one text version of a bill, because positions differ between versions.

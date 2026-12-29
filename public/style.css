@@ -231,11 +231,38 @@ article.active { background: var(--paper); }
 .red .quote { background: var(--red-wash); }
 .blue .quote { background: var(--blue-wash); }
 textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; field-sizing: content; }
-.actions { display: flex; gap: 14px; font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; }
 .actions button:hover, .scope button:hover { color: var(--ink); }
 
 .actions button[aria-pressed="true"] { color: var(--ink); font-weight: 650; }
 .note { margin: 8px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#annotations .detail, #inbox .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.votes { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.votes button { min-width: 34px; padding: 2px 8px; background: none; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
+.votes button:hover { color: var(--ink); border-color: var(--muted); }
+.votes button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.sources { margin: 6px 0; font-size: 13px; }
+.sources ol { margin: 2px 0; padding-left: 20px; }
+.sources li { overflow-wrap: anywhere; }
+.sources a { color: inherit; text-underline-offset: 2px; }
+.sources li button { padding: 0; background: none; border: 0; color: var(--muted); text-decoration: underline; }
+.sources input { display: block; width: 100%; margin-top: 6px; }
+.sources .actions { margin-top: 4px; }
+#annotations summary { padding: 2px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
+#annotations summary:hover { color: var(--ink); }
+#annotations .error { margin: 4px 0; font-size: 13px; }
+.thread ul, #inbox-list { list-style: none; }
+.thread li { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--line); }
+.thread .note { margin: 2px 0; }
+
+/* Inbox */
+#inbox > .actions { padding: 8px 16px 0; }
+#inbox-list button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 10px 16px; background: none; border: 0; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; text-align: left; }
+#inbox-list button:hover { background: var(--paper); }
+#inbox-list .unread { border-left-color: var(--ink); }
+#inbox-list .unread .what, #account .unread { font-weight: 650; }
+#inbox-list .what { overflow-wrap: anywhere; }
 
 /* Accounts and trust scores */
 #account { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }

@@ -14,6 +14,10 @@ GET /api/annotations                                -> your own annotations
 GET /api/annotations?version=BILLS-119hr1enr        -> other people's public ones, without their names
 PUT, DELETE /api/annotations/<id>                   -> save or delete one of yours
 PUT /api/votes/<annotation id>                      -> vote 1, -1 or 0 on a public one
+GET, POST /api/comments/<annotation id>             -> read the comments on a note, or add one
+PUT, DELETE /api/comments/<annotation id>/<id>      -> change your comment, or delete one of yours or on your note
+GET /api/notifications                              -> your inbox: comments and upvotes on your notes
+PUT /api/notifications                              -> mark as read: {"id": 5} for one, {"upTo": 5} for all until then
 """
 import gzip
 import hashlib
@@ -53,6 +57,8 @@ PAGE_SIZE = 50
 CACHE_SECONDS = 600
 CACHE_ENTRIES = 200
 MAX_BODY = 10_000_000
+MAX_SOURCES = 20  # per note
+MAX_COMMENT = 2000  # characters
 SIGNUPS_PER_DAY = 5  # per network address, when public
 _random_salt = secrets.token_hex()
 
@@ -438,6 +444,9 @@ def check_annotation(a, annotation_id):
             and a.get("color") in ("red", "blue")
             and text(a.get("createdAt"), r"\d{4}-\d\d-\d\dT[\d:.]+Z")):
         raise ApiError(400, "Invalid annotation.")
+    a["status"] = "published" if a.get("status") == "published" else "draft"
+    a["locked"] = a.get("locked") is True
+    a["sources"] = check_sources(a.get("sources", []))
     # Take the quote from the document itself, so nobody can publish words a bill does not contain.
     source = db.get_text(a["version"])
     if source is not None:
@@ -445,9 +454,37 @@ def check_annotation(a, annotation_id):
         if a["end"] * 2 > len(units):
             raise ApiError(400, "The highlight is outside the document.")
         a["quote"] = units[a["start"] * 2:a["end"] * 2].decode("utf-16-le", "replace")
-    elif a.get("status") == "published":
+    elif a["status"] == "published":
         raise ApiError(400, "Open the document before making this note public.")
     return a
+
+
+def check_sources(sources):
+    """Returns the sources with only a url and a title each. Links must be plain web addresses."""
+    if not isinstance(sources, list) or len(sources) > MAX_SOURCES:
+        raise ApiError(400, f"A note can have up to {MAX_SOURCES} sources.")
+    checked = []
+    for source in sources:
+        url, title = (source.get("url"), source.get("title", "")) if isinstance(source, dict) else (None, "")
+        try:
+            # "@" is refused because https://congress.gov@example.com opens example.com.
+            usable = (isinstance(url, str) and isinstance(title, str) and len(url) <= 2000 and len(title) <= 300
+                      and re.fullmatch(r"https?://[^\s\\@/?#]+\.[^\s\\@/?#]+([/?#]\S*)?", url) and urlsplit(url).hostname)
+        except ValueError:
+            usable = False
+        if not usable:
+            raise ApiError(400, "Each source needs a web link that starts with http:// or https://.")
+        checked.append({"url": url, "title": title.strip()})
+    return checked
+
+
+def check_comment(data):
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise ApiError(400, "Write a comment first.")
+    if len(text) > MAX_COMMENT:
+        raise ApiError(400, f"Comments can have up to {MAX_COMMENT} characters.")
+    return text.strip()
 
 
 def check_account(data, signup):
@@ -483,6 +520,8 @@ class Handler(SimpleHTTPRequestHandler):
             status, data = 200, action(url)
         except ApiError as error:
             status, data = error.status, {"error": str(error)}
+        except db.Refused as error:
+            status, data = 403, {"error": str(error)}
         except db.Errors as error:
             self.log_error("Database error: %s", error)
             status, data = 500, {"error": "The database could not be used. See the server's output."}
@@ -510,6 +549,15 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ApiError(400, "Invalid version.")
                 return db.public_annotations(query["version"], user and user["id"])
             return db.own_annotations(self.require_user()["id"])
+        replies = re.fullmatch(r"/api/comments/([\w-]{1,64})", url.path)
+        if replies:
+            user = self.user()
+            found = db.comments(replies[1], user and user["id"])
+            if found is None:
+                raise ApiError(404, "This note is no longer public.")
+            return found
+        if url.path == "/api/notifications":
+            return db.inbox(self.require_user()["id"])
         if url.path == "/api/me":
             user = self.user()
             return {"user": user and {"username": user["username"], "party": user["party"],
@@ -523,6 +571,11 @@ class Handler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlsplit(origin).netloc != self.headers.get("Host"):
             raise ApiError(403, "Requests from other sites are not allowed.")
+        replies = re.fullmatch(r"/api/comments/([\w-]{1,64})(?:/([0-9]{1,9}))?", url.path)
+        if replies:
+            return self.write_comment(replies[1], replies[2] and int(replies[2]))
+        if url.path == "/api/notifications" and self.command == "PUT":
+            return self.mark_read()
         if self.command == "POST":
             return self.api_account(url.path)
         match = re.fullmatch(r"/api/(annotations|votes)/([\w-]{1,64})", url.path)
@@ -543,6 +596,33 @@ class Handler(SimpleHTTPRequestHandler):
         elif not db.save_annotation(check_annotation(self.read_json(), match[2]), user_id):
             raise ApiError(403, "This annotation belongs to someone else.")
         return {"ok": True}
+
+    def write_comment(self, annotation_id, comment_id):
+        if (self.command == "POST") != (comment_id is None):
+            raise ApiError(404, "Not found.")
+        user_id = self.require_user()["id"]
+        if self.command == "DELETE":
+            done = db.delete_comment(annotation_id, comment_id, user_id)
+        else:
+            text = check_comment(self.read_json())
+            if self.command == "POST":
+                db.add_comment(annotation_id, user_id, text)
+                done = True
+            else:
+                done = db.edit_comment(annotation_id, comment_id, user_id, text)
+        if not done:
+            raise ApiError(403, "That comment is not yours, or it was deleted.")
+        return db.comments(annotation_id, user_id) or {"locked": False, "comments": []}
+
+    def mark_read(self):
+        user_id = self.require_user()["id"]
+        data = self.read_json()
+        only = isinstance(data, dict) and "id" in data
+        last = data.get("id" if only else "upTo") if isinstance(data, dict) else None
+        if type(last) is not int or not 0 <= last < 2**31:
+            raise ApiError(400, "Invalid notification.")
+        db.mark_read(user_id, last, only)
+        return db.inbox(user_id)
 
     def api_account(self, path):
         if path == "/api/logout":
