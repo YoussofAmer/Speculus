@@ -99,6 +99,8 @@ def cited(report):
         for note in re.split(r"^ *\\\d+\\", block, flags=re.M):
             for match in _URL.finditer(note):
                 url = re.sub(r"\s+", "", match[0]).rstrip(".,;)]'\"")
+                # Only Congress can open crs.gov. The same reports are public on Congress.gov.
+                url = re.sub(r"^https?://(?:www\.)?crs\.gov/Reports/(\w+).*", r"https://www.congress.gov/crs-report/\1", url)
                 if "." not in (urlsplit(url).hostname or ""):
                     continue  # broken by the report's typesetting
                 before = tidy(note[:match.start()]).rstrip(" ,;:(")
