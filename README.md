@@ -27,6 +27,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 
 - `server.py`: serves `public/`, proxies the API (keeping the key off the page), fetches document text and handles accounts, annotations and votes
 - `categories.py`: the categories and the words that sort bills into them; edit the words to tune it
+- `sources.py`: reads committee reports for the studies they cite and how they explain each section of a bill
 - `title_words.txt`: words and word pairs common in bill titles, used for search suggestions; `make_title_words.py` rebuilds it
 - `auth.py`: password hashing, session tokens and login throttling
 - `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`) and every query

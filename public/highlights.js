@@ -102,6 +102,7 @@ function fill(node, text, block, newestFirst) {
     const mark = document.createElement("mark");
     mark.textContent = slice;
     mark.className = covering[0].color;
+    if (covering.some((a) => a.color === "expert")) mark.tabIndex = 0; // the keyboard can open its window
     mark.dataset.ids = covering.map((a) => a.id).join(" ");
     parts.push(mark);
   }
@@ -147,6 +148,9 @@ export function foldAll(root, close, area) {
   while (place > 0 && page.nodes[place].hidden) place--;
   if (area.scrollTop > 0) page.nodes[place]?.scrollIntoView({ block: "start" });
 }
+
+/** The blocks on the page, as layout.js describes them. */
+export const blocksOf = (root) => drawn.get(root)?.blocks ?? [];
 
 export const hasFolds = (root) => !!drawn.get(root)?.blocks.some((b) => b.foldEnd);
 

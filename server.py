@@ -6,6 +6,7 @@ GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
 GET /api/search?q=clean+air&type=hr                 -> bills from every Congress, by name or number
 GET /api/suggest?q=clean+wa                         -> ways to finish what is being typed
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
+GET /api/sources/119/hr/1                           -> committee reports and other official sources about a bill
 GET /api/me                                         -> the logged-in user, or null
 POST /api/signup, /api/login, /api/logout, /api/delete-account
 GET /api/annotations                                -> your own annotations
@@ -36,6 +37,7 @@ from urllib.request import Request, urlopen
 import auth
 import categories
 import db
+import sources
 
 ROOT = Path(__file__).resolve().parent
 API = "https://api.congress.gov/v3"
@@ -354,6 +356,54 @@ def get_document(congress, bill_type, number, wanted):
     }
 
 
+def download_report(citation):
+    """{citation, url, text} of a committee report. The text is empty if GovInfo has no web version."""
+    package, page = sources.report_ids(citation) or (None, None)
+    if not package:
+        return None
+    url = f"https://www.govinfo.gov/content/pkg/{package}/html/{package}.htm"
+    try:
+        match = re.search(r"<pre[^>]*>(.*)</pre>", fetch(url), re.S | re.I)
+    except (URLError, TimeoutError):
+        match = None
+    text = html.unescape(re.sub(r"</?[a-zA-Z][^>]*>", "", match[1])) if match else ""
+    return {"citation": citation.replace(",Part", ", Part"), "url": url if match else page, "text": text}
+
+
+def get_sources(congress, bill_type, number):
+    """Official sources about a bill: links for the studies panel, and explanations of its parts."""
+    path = f"bill/{congress}/{bill_type}/{number}"
+    summaries = _requests.submit(congress_api, f"{path}/summaries")
+    bill = congress_api(path)["bill"]
+    citations = [r.get("citation", "") for r in bill.get("committeeReports", [])][:4]
+    reports = [r for r in _requests.map(download_report, citations) if r]
+    about, cited, explained = [], {}, []
+    for report in reports:
+        by = sources.committee(report["text"]) or "Congressional committee"
+        about.append({"title": report["citation"], "detail": by, "url": report["url"],
+                      "why": "Explains the bill and why the committee reported it."})
+        for item in sources.cited(report["text"]):
+            cited.setdefault(item["url"], item)
+        if not explained:
+            explained = [{**item, "who": by, "source": f"Committee report, {report['citation']}", "url": report["url"]}
+                         for item in sources.explanations(report["text"])]
+    for estimate in bill.get("cboCostEstimates", []):
+        if str(estimate.get("url")).startswith("https://www.cbo.gov/"):
+            about.append({"title": f"Cost estimate: {estimate.get('title')}", "url": estimate["url"],
+                          "detail": f"Congressional Budget Office, {(estimate.get('pubDate') or '')[:10]}".rstrip(", "),
+                          "why": "What the bill is expected to cost."})
+    summary = max(summaries.result().get("summaries", []), key=lambda s: s.get("actionDate") or "", default=None)
+    page = sources.bill_page(congress, bill_type, number)
+    if summary:
+        said = sources.summary_text(summary.get("text", ""))
+        version = f"Bill summary ({summary.get('actionDesc') or 'latest'}, {summary.get('actionDate') or 'no date'})"
+        about.append({"title": "Bill summary", "detail": "Congressional Research Service", "url": page,
+                      "why": "A neutral summary in plain language."})
+        explained.append({"number": None, "heading": "", "said": said, "who": "Congressional Research Service",
+                          "source": version, "url": page})
+    return {"cited": list(cited.values())[:sources.MAX_CITED], "about": about, "explained": explained}
+
+
 def check_annotation(a, annotation_id):
     """Returns the annotation if every field is usable, and raises ApiError if not."""
     def text(value, pattern):
@@ -426,6 +476,9 @@ class Handler(SimpleHTTPRequestHandler):
     def api_get(self, url):
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         match = re.fullmatch(r"/api/document/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
+        about = re.fullmatch(r"/api/sources/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})", url.path)
+        if about and about[2] in BILL_TYPES:
+            return get_sources(*about.groups())
         if url.path == "/api/bills":
             return list_bills(query)
         if url.path == "/api/search":

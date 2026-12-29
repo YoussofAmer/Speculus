@@ -1,5 +1,5 @@
 import * as store from "./store.js";
-import { foldAll, hasFolds, marksFor, render, selectionOffsets, toggleFold, unfoldHighlight } from "./highlights.js";
+import { blocksOf, foldAll, hasFolds, marksFor, render, selectionOffsets, toggleFold, unfoldHighlight } from "./highlights.js";
 
 const $ = (id) => document.getElementById(id);
 const LAST_KEY = "congress-reader:last";
@@ -8,7 +8,7 @@ const TYPE_LABELS = {
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
 
-const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, doc: null, openKey: null, scope: "document", activeId: null };
+const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, sources: null, experts: true, doc: null, openKey: null, scope: "document", activeId: null };
 let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
 let searchRequest = 0;
@@ -176,6 +176,9 @@ function markOpenBill() {
 async function openDocument(bill, version, focusId) {
   const request = ++docRequest;
   state.doc = null;
+  state.sources = null;
+  hideExpert();
+  $("studies").hidden = $("experts").hidden = true;
   state.openKey = docKey(bill);
   state.activeId = focusId ?? null;
   markOpenBill();
@@ -194,6 +197,7 @@ async function openDocument(bill, version, focusId) {
     showDocument();
     if (focusId) revealHighlight(focusId);
     loadPublicNotes(request);
+    loadSources(request);
   } catch (error) {
     if (request !== docRequest) return;
     $("doc-status").replaceChildren(error.message + " ",
@@ -211,6 +215,60 @@ async function loadPublicNotes(request) {
   } catch {
     if (request === docRequest) $("notes-status").textContent = "Public notes could not be loaded. Open the document again to retry.";
   }
+}
+
+/** Fetches what official sources say. The document stays readable without it. */
+async function loadSources(request) {
+  let found;
+  try {
+    found = await getJson(`/api/sources/${docKey(state.doc)}`);
+  } catch {
+    found = { cited: [], about: [], explained: [], failed: true };
+  }
+  if (request !== docRequest) return;
+  showStudies(found);
+  state.sources = placeExplanations(found.explained);
+  $("experts").hidden = !state.sources.length;
+  renderHighlights();
+}
+
+function showStudies({ cited, about, failed }) {
+  const group = (title, items) => el("section", {}, el("h3", { textContent: title }), el("ul", {}, ...items.map((item) =>
+    el("li", {}, el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", textContent: item.title }),
+      ...(item.detail ? [el("p", { className: "detail", textContent: item.detail })] : []),
+      ...(item.why ? [el("p", { textContent: item.why })] : [])))));
+  const count = cited.length + about.length;
+  $("studies-count").textContent = failed ? "" : count;
+  $("studies-list").replaceChildren(
+    el("p", { textContent: failed ? "The official sources could not be loaded. Open the document again to retry."
+      : !count ? "No committee report, cost estimate or official summary has been published for this bill yet."
+      : cited.length ? "Sources cited in the committee's report supported a point it made. That does not prove they shaped the bill."
+      : "No linked studies were found in a committee report. These official sources are about the bill." }),
+    ...(cited.length ? [group("Cited in the committee's report", cited)] : []),
+    ...(about.length ? [group("Written about this bill", about)] : []));
+  $("studies").open = count > 0 && innerWidth > 960;
+  $("studies").hidden = false;
+}
+
+/** Finds the text each explanation is about. A section must match by number and by most words of its heading. */
+function placeExplanations(explained) {
+  const { text } = state.doc;
+  const words = (s) => new Set(s.toLowerCase().match(/[a-z0-9]{3,}/g));
+  const blocks = blocksOf($("doc-text"));
+  return explained.flatMap((item, i) => {
+    const block = blocks.find((b) => {
+      if (item.number === null) return b.label === "Purpose in brief";
+      if (b.kind !== "section" || b.quoted || /^short title/i.test(item.heading)) return false;
+      const [, number, heading] = /^\s*SEC(?:TION|\.) +(\w+)\.([^]*)/.exec(text.slice(b.start, b.end)) ?? [];
+      if (number?.toUpperCase() !== item.number) return false;
+      const [here, there] = [words(heading), words(item.heading)];
+      return [...here].filter((w) => there.has(w)).length >= 0.6 * Math.max(here.size, there.size, 1);
+    });
+    if (!block) return [];
+    const own = text.slice(block.start, block.end);
+    const start = block.start + own.search(/\S/);
+    return [{ ...item, id: `source-${i}`, start, end: block.start + own.trimEnd().length, color: "expert", createdAt: "" }];
+  });
 }
 
 function showDocument() {
@@ -233,7 +291,8 @@ function showDocument() {
 function renderHighlights() {
   if (!state.doc?.text) return;
   render($("doc-text"), state.doc.text,
-    [...store.forVersion(state.doc.version), ...store.publicFor(state.doc.version)]);
+    [...store.forVersion(state.doc.version), ...store.publicFor(state.doc.version),
+    ...(state.experts ? state.sources ?? [] : [])]);
   markActive();
 }
 
@@ -278,6 +337,62 @@ function highlightSelection(color) {
   renderAnnotations();
   focusNote(annotation.id);
 }
+
+// ---------- The window over text that official sources explain ----------
+
+let expertTimer;
+
+function hideExpert() {
+  clearTimeout(expertTimer);
+  $("expert").hidden = true;
+}
+
+function showExpert(mark) {
+  clearTimeout(expertTimer);
+  const ids = mark.dataset.ids.split(" ");
+  const found = (state.sources ?? []).filter((s) => ids.includes(s.id));
+  if (!found.length) return;
+  $("expert-notes").replaceChildren(...found.map((s) => el("article", {},
+    el("p", { className: "who", textContent: s.who }),
+    el("p", { className: "said", textContent: s.said }),
+    el("p", { className: "detail" }, el("a", { href: s.url, target: "_blank", rel: "noopener noreferrer", textContent: s.source }),
+      " · An explanation, not a court ruling."))));
+  const box = $("expert");
+  box.hidden = false;
+  box.scrollTop = 0;
+  const at = mark.getBoundingClientRect();
+  const below = at.bottom + 6 + box.offsetHeight <= innerHeight - 8;
+  box.style.left = `${Math.max(12, Math.min(at.left, innerWidth - box.offsetWidth - 12))}px`;
+  box.style.top = `${below ? at.bottom + 6 : Math.max(8, at.top - box.offsetHeight - 6)}px`;
+}
+
+const expertMark = (target) => target.closest?.("mark[data-ids*='source-']");
+for (const type of ["mouseover", "focusin"]) {
+  $("doc-text").addEventListener(type, (e) => {
+    const mark = expertMark(e.target);
+    if (mark && getSelection().isCollapsed) showExpert(mark);
+  });
+}
+for (const [node, type] of [["doc-text", "mouseout"], ["doc-text", "focusout"], ["expert", "mouseleave"], ["expert", "focusout"]]) {
+  $(node).addEventListener(type, () => { // the delay leaves time to move into the window
+    clearTimeout(expertTimer);
+    expertTimer = setTimeout(hideExpert, 300);
+  });
+}
+for (const type of ["mouseenter", "focusin"]) $("expert").addEventListener(type, () => clearTimeout(expertTimer));
+$("doc-scroll").addEventListener("scroll", () => {
+  const mark = expertMark(document.activeElement);
+  if (mark?.matches(":focus-visible")) showExpert(mark); // reached by keyboard, which scrolls to it
+  else hideExpert();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideExpert(); });
+document.addEventListener("pointerdown", (e) => { if (!$("expert").contains(e.target)) hideExpert(); });
+$("experts").addEventListener("click", () => {
+  state.experts = !state.experts;
+  $("experts").setAttribute("aria-pressed", state.experts);
+  hideExpert();
+  renderHighlights();
+});
 
 // ---------- Right: annotations ----------
 
@@ -509,7 +624,8 @@ $("doc-text").addEventListener("click", (e) => {
   if (e.target.closest(".fold")) return toggleFold($("doc-text"), e.target);
   if (!getSelection().isCollapsed) return; // selecting text to highlight, not clicking
   const mark = e.target.closest("mark");
-  if (!mark) return toggleFold($("doc-text"), e.target);
+  if (mark?.classList.contains("expert") && e.pointerType === "touch") return showExpert(mark); // there is no hovering
+  if (!mark || mark.classList.contains("expert")) return toggleFold($("doc-text"), e.target);
   state.activeId = mark.dataset.ids.split(" ")[0];
   markActive();
   focusNote(state.activeId);
