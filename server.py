@@ -3,7 +3,8 @@
 Needs only the Python standard library, plus psycopg when DATABASE_URL is set.
 
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
-GET /api/search?q=clean+air&type=hr                 -> bills from every Congress, by name or number
+GET /api/bills?congress=119&type=hr&status=law      -> the same, but only saved bills with that status
+GET /api/search?q=clean+air&type=hr&status=law      -> bills from every Congress, by name or number
 GET /api/suggest?q=clean+wa                         -> ways to finish what is being typed
 GET /api/document/119/hr/1?version=BILLS-119hr1enr  -> bill info + plain text
 GET /api/status/119/hr/1                            -> how far a bill got: introduced, passed, vetoed...
@@ -34,7 +35,7 @@ import secrets
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,6 +56,8 @@ GOVINFO = "https://api.govinfo.gov/search"  # Congress.gov cannot search by titl
 FIRST_CONGRESS = 103  # 1993, the oldest with bill text
 MAX_RESULTS = 100
 MAX_COMPLETIONS = 5
+MAX_STATUS_CHECKS = 24  # bills looked up at Congress.gov for one list by status
+STATUS_WAIT = 4  # seconds that such a list waits for them; later answers are saved for the next time
 SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "that", "the", "to", "with"}
 BILL_TYPES = {"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"}
 PAGE_SIZE = 50
@@ -102,6 +105,7 @@ class ApiError(Exception):
 _cache = {}
 _requests = ThreadPoolExecutor(8)
 _refreshes = ThreadPoolExecutor(2)  # separate, because a refresh waits for _requests
+_checks = ThreadPoolExecutor(6)  # separate, so that slow status checks do not hold up other visitors
 _refreshed = {}  # (congress, type, number) -> when its last refresh started
 _refresh_lock = threading.Lock()
 
@@ -138,12 +142,63 @@ def congress_api(path, **params):
         raise ApiError(502, "Could not reach Congress.gov. Check your connection and try again.")
 
 
+def wanted_status(query):
+    status = query.get("status", "")
+    if status and status not in bill_status.NAMES:
+        raise ApiError(400, "Invalid status.")
+    return status
+
+
+def add_categories(bills, congress):
+    official = db.policy_areas(congress)
+    for bill in bills:
+        bill["category"] = categories.categorize(bill["title"], bill["action"].get("text") or "",
+                                                 official.get((bill["type"], int(bill["number"]))))
+    return bills
+
+
+def add_statuses(bills):
+    """Sets each bill's status, or None if only its full history can tell. The page looks those up."""
+    saved, current = db.saved_statuses(bills), current_congress()
+    for bill in bills:
+        congress = int(bill["congress"])
+        exact = saved.get((congress, bill["type"], int(bill["number"])))
+        bill["status"] = bill_status.expire(exact, congress, current) if exact else \
+            bill_status.from_latest(bill["action"], bill["type"], congress, current)
+
+
+def check_status(bill):
+    try:
+        return get_status(str(bill["congress"]), bill["type"], str(bill["number"]))
+    except (ApiError, *db.Errors):
+        return None  # the other bills are still useful
+
+
+def with_status(bills, status):
+    """The bills with this status, and how many others are still unclear. Looks up the first of those."""
+    add_statuses(bills)
+    checks = [(b, _checks.submit(check_status, b)) for b in [b for b in bills if not b["status"]][:MAX_STATUS_CHECKS]]
+    done = wait([check for _, check in checks], STATUS_WAIT).done
+    for bill, check in checks:
+        if check in done:
+            bill["status"] = check.result()
+        else:
+            check.cancel()  # only stops the ones that have not started
+    return [b for b in bills if b["status"] and b["status"]["name"] == status], sum(not b["status"] for b in bills)
+
+
 def list_bills(query):
     congress, bill_type, offset = (query.get(k, "") for k in ("congress", "type", "offset"))
     offset = offset or "0"
     if not re.fullmatch(r"[0-9]{1,3}", congress) or not re.fullmatch(r"[0-9]{1,7}", offset) \
             or (bill_type and bill_type not in BILL_TYPES):
         raise ApiError(400, "Invalid list request.")
+    status = wanted_status(query)
+    if status:  # Congress.gov cannot filter by status, so this list comes from the database
+        found, unchecked = with_status(db.saved_bills(congress, bill_type), status)
+        return {"total": len(found), "nextOffset": int(offset) + PAGE_SIZE, "unchecked": unchecked,
+                "bills": add_categories(found[int(offset):int(offset) + PAGE_SIZE], congress),
+                "categories": categories.order()}
     path = f"bill/{congress}" + (f"/{bill_type}" if bill_type else "")
     data = congress_api(path, limit=PAGE_SIZE, offset=offset, sort="updateDate desc")
     bills = [{
@@ -154,11 +209,8 @@ def list_bills(query):
         "action": bill.get("latestAction") or {},
     } for bill in data.get("bills", [])]
     db.save_bills(bills)
-    official = db.policy_areas(congress)
-    for bill in bills:
-        bill["category"] = categories.categorize(bill["title"], bill["action"].get("text") or "",
-                                                 official.get((bill["type"], int(bill["number"]))))
-        bill["status"] = bill_status.from_latest(bill["action"], bill["type"], congress, current_congress())
+    add_categories(bills, congress)
+    add_statuses(bills)
     return {
         "total": data.get("pagination", {}).get("count", 0),
         "nextOffset": int(offset) + PAGE_SIZE,
@@ -239,11 +291,11 @@ def match_rank(title, phrase):
     return 2 if any(f" {phrase}" in f" {name}" for name in names) else 3
 
 
-def law_bills(phrase, laws):
+def law_bills(phrase, laws, limit):
     """Bills that became a law with this name. Some of them started under another name."""
     found = [re.fullmatch(r"PLAW-(\d+)publ(\d+)", package) for package, title, _ in laws
              if match_rank(title, phrase) < 3]
-    lookups = [_requests.submit(congress_api, f"law/{law[1]}/pub/{law[2]}") for law in [m for m in found if m][:3]]
+    lookups = [_requests.submit(congress_api, f"law/{law[1]}/pub/{law[2]}") for law in [m for m in found if m][:limit]]
     bills = []
     for lookup in lookups:
         try:
@@ -258,6 +310,7 @@ def law_bills(phrase, laws):
 def search_bills(query):
     """Finds bills by name or number in every Congress since FIRST_CONGRESS, best matches first."""
     asked, bill_type = query.get("q", "")[:200], query.get("type", "")
+    status = wanted_status(query)
     words = plain_words(asked)
     if not words or (bill_type and bill_type not in BILL_TYPES):
         raise ApiError(400, "Invalid search.")
@@ -279,7 +332,7 @@ def search_bills(query):
         searches = [f"collection:BILLS title:({phrases}){only}", f"collection:BILLS title:({loose}){only}"]
         laws, saved = _requests.submit(govinfo_search, f"collection:PLAW title:({loose})"), db.find_bills(words, MAX_RESULTS)
     pages = [_requests.submit(govinfo_search, s) for s in searches]
-    bills = (law_bills(phrase, laws.result()) if laws else []) + saved
+    bills = (law_bills(phrase, laws.result(), 20 if status == "law" else 3) if laws else []) + saved
     for page in pages:
         for package, title, date in page.result():
             match = re.fullmatch(r"BILLS-(\d+)([a-z]+?)(\d+)[a-z]+\d*", package)
@@ -294,9 +347,11 @@ def search_bills(query):
     for bill in bills:
         if not bill_type or bill["type"] == bill_type:
             best.setdefault((int(bill["congress"]), bill["type"], int(bill["number"])), bill)
-    for bill in best.values():  # the page looks up the ones that this leaves out
-        bill["status"] = bill_status.from_latest(bill["action"], bill["type"], bill["congress"], current_congress())
-    return {"bills": list(best.values())[:MAX_RESULTS], "more": len(best) > MAX_RESULTS}
+    bills = list(best.values())
+    add_statuses(bills)
+    if status:  # keeps the unclear ones: the page checks those when they come into view
+        bills = [b for b in bills if not b["status"] or b["status"]["name"] == status]
+    return {"bills": bills[:MAX_RESULTS], "more": len(bills) > MAX_RESULTS}
 
 
 def get_status(congress, bill_type, number):
@@ -305,7 +360,9 @@ def get_status(congress, bill_type, number):
     actions = data.get("actions", [])
     for offset in range(250, min(data.get("pagination", {}).get("count", 0), 1000), 250):
         actions += congress_api(path, limit=250, offset=offset).get("actions", [])
-    return bill_status.from_actions(actions, bill_type, congress, current_congress())
+    status = bill_status.from_actions(actions, bill_type, congress, current_congress())
+    db.save_status(congress, bill_type, number, status)
+    return status
 
 
 def text_versions(data):

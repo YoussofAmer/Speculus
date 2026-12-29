@@ -23,7 +23,7 @@ const STATUSES = {
   expired: ["Expired", "Dashed outline", "Its Congress ended before it was finished. It would have to be introduced again."],
 };
 
-const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, loading: false, listError: "", search: null, searching: false, statuses: new Map(), sources: null, experts: true, doc: null, openKey: null, scope: "document", activeId: null };
+const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, unchecked: 0, loading: false, listError: "", search: null, searching: false, statuses: new Map(), sources: null, experts: true, doc: null, openKey: null, scope: "document", activeId: null };
 let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
 let searchRequest = 0;
@@ -61,11 +61,11 @@ async function getJson(url, options) {
 
 async function loadBills({ reset = false } = {}) {
   const request = ++listRequest;
-  if (reset) Object.assign(state, { bills: [], nextOffset: 0, total: 0 });
+  if (reset) Object.assign(state, { bills: [], nextOffset: 0, total: 0, unchecked: 0 });
   state.loading = true;
   state.listError = "";
   renderBills();
-  const params = new URLSearchParams({ congress: $("congress").value, type: $("type").value, offset: state.nextOffset });
+  const params = new URLSearchParams({ congress: $("congress").value, type: $("type").value, status: $("status").value, offset: state.nextOffset });
   try {
     const data = await getJson(`/api/bills?${params}`);
     if (request !== listRequest) return;
@@ -74,6 +74,7 @@ async function loadBills({ reset = false } = {}) {
     state.bills.push(...data.bills.filter((b) => !seen.has(docKey(b))));
     state.nextOffset = data.nextOffset;
     state.total = data.total;
+    state.unchecked = data.unchecked ?? 0;
     state.categories = data.categories;
   } catch (error) {
     if (request !== listRequest) return;
@@ -103,7 +104,7 @@ function searchBills(delay = 0) {
   searchTimer = setTimeout(async () => {
     let search;
     try {
-      search = await getJson(`/api/search?${new URLSearchParams({ q, type: $("type").value })}`);
+      search = await getJson(`/api/search?${new URLSearchParams({ q, type: $("type").value, status: $("status").value })}`);
     } catch (error) {
       search = { bills: [], error: error.message };
     }
@@ -138,6 +139,8 @@ function renderBills() {
   markOpenBill();
   $("list-status").textContent = state.loading ? "Loading documents…"
     : state.listError ? state.listError
+    : $("status").value ? `${state.bills.length.toLocaleString()} shown of ${state.total.toLocaleString()} with this status. `
+      + `Only bills already saved on Speculus are included. Type a name to search every Congress.${state.unchecked ? ` ${state.unchecked} more are still being checked; try again shortly.` : ""}`
     : !state.bills.length ? "No documents found."
     : `${state.bills.length.toLocaleString()} shown of ${state.total.toLocaleString()}. Load more to fill the categories.`;
   $("more").textContent = state.listError ? "Try again" : "Load more";
@@ -146,13 +149,21 @@ function renderBills() {
 
 function renderSearch() {
   const { search } = state;
-  const bills = search?.bills ?? [];
+  const wanted = $("status").value;
+  // Bills without a known status stay until lookUpStatus() has checked them.
+  const bills = (search?.bills ?? []).filter((b) => {
+    const status = state.statuses.get(docKey(b)) ?? b.status;
+    return !wanted || !status || status.name === wanted;
+  });
+  const checking = wanted && bills.some((b) => !b.status && !state.statuses.has(docKey(b)));
   $("bills").replaceChildren(...(bills.length ? [billList(bills, true)] : []));
   markOpenBill();
   $("list-status").textContent = state.searching ? "Searching every Congress since 1993…"
     : !search ? "Keep typing to search every Congress since 1993."
     : search.error ? search.error
-    : !bills.length ? "No bills with that name since 1993. Try fewer words."
+    : !bills.length ? ($("status").value ? "No matches with this status. Try fewer words or any status."
+      : "No bills with that name since 1993. Try fewer words.")
+    : checking ? "Bills with another status disappear from this list as they are checked. Scroll down to check more."
     : search.more ? `The ${bills.length} closest matches. Add words to narrow the search.`
     : `${bills.length} ${bills.length === 1 ? "match" : "matches"} from every Congress since 1993.`;
   $("more").textContent = "Try again";
@@ -213,6 +224,7 @@ function lookUpStatus(key) {
         const status = await getJson(`/api/status/${key}`);
         state.statuses.set(key, status);
         for (const tag of document.querySelectorAll(`[data-status="${key}"]`)) drawTag(tag, status);
+        if ($("status").value && state.search) renderBills(); // it may not belong in this search
         return status;
       } catch {
         lookups.delete(key); // try again when it is next shown
@@ -1199,10 +1211,12 @@ $("congress").addEventListener("change", () => {
   searchBills();
   loadBills({ reset: true });
 });
-$("type").addEventListener("change", () => {
-  loadBills({ reset: true });
-  searchBills();
-});
+for (const id of ["type", "status"]) {
+  $(id).addEventListener("change", () => {
+    loadBills({ reset: true });
+    searchBills();
+  });
+}
 $("search").addEventListener("input", () => searchBills(400)); // wait for a pause in the typing
 $("more").addEventListener("click", () => searchText() ? searchBills() : loadBills());
 $("version").addEventListener("change", (e) => openDocument(state.doc, e.target.value));
@@ -1248,6 +1262,7 @@ store.onExternalChange(() => { renderHighlights(); renderAnnotations(); });
 
 // ---------- Start ----------
 
+for (const [name, [text]] of Object.entries(STATUSES)) $("status").add(new Option(text, name));
 $("legend-list").append(...Object.entries(STATUSES).map(([name, [text, color, meaning]]) =>
   el("li", {}, el("span", { className: `tag ${name}`, textContent: text }), `${color}. ${meaning}`)));
 

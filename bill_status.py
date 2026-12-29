@@ -7,6 +7,8 @@ import re
 
 # The colours are in style.css and the meanings in app.js (STATUSES), under the same names.
 FINAL = {"law", "vetoed", "adopted", "failed"}
+UNFINISHED = {"introduced", "waiting", "house", "senate"}
+NAMES = FINAL | UNFINISHED | {"both", "expired"}
 SIMPLE = {"hres", "sres"}  # one chamber decides
 CONCURRENT = {"hconres", "sconres"}  # both chambers decide, but not the President
 
@@ -20,9 +22,14 @@ _REPORTED = {"5000", "14000"}
 def _result(name, action, congress, current):
     date, text = (action or {}).get("actionDate"), (action or {}).get("text") or ""
     # Everything unfinished ends with its Congress. A bill both chambers passed may be with the President.
-    if int(congress) < current and name in ("introduced", "waiting", "house", "senate"):
-        return {"name": "expired", "reached": name, "date": date, "text": text}
-    return {"name": name, "date": date, "text": text}
+    return expire({"name": name, "date": date, "text": text}, congress, current)
+
+
+def expire(status, congress, current):
+    """The same status, or "expired" if its Congress ended first. Saved statuses can be from before that."""
+    if int(congress) < current and status["name"] in UNFINISHED:
+        return {**status, "name": "expired", "reached": status["name"]}
+    return status
 
 
 def from_actions(actions, bill_type, congress, current):
