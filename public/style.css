@@ -1,5 +1,5 @@
 /* A near-black frame with a crimson accent, after blood-lang.org, around a light page for reading. The dark values
-   below apply to the frame and the light ones to .reader. --red, --blue and --purple mean political groups, so
+   below apply to the frame and the light ones to .reader, unless the visitor makes that dark too (theme.js). --red, --blue and --purple mean political groups, so
    --accent must stay out of the annotations and sign-up, where it could be read as one. */
 :root {
   color-scheme: dark;
@@ -58,8 +58,8 @@ select, input, textarea, .status button, #more {
 #welcome h2 { margin: 28px 0 8px; }
 #welcome ul { padding-left: 20px; }
 #welcome li { margin: 6px 0; }
-#welcome .actions { gap: 10px; margin-top: 18px; font-size: 15px; }
-#welcome .actions button { padding: 7px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
+#welcome .actions { align-items: center; gap: 10px; margin-top: 18px; font-size: 15px; }
+#welcome .actions button:not(.reader-theme) { padding: 7px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
 #welcome .actions button:hover { border-color: var(--muted); }
 #welcome #browse { background: #dc1f3a; border-color: #dc1f3a; color: #ffffff; }
 #welcome #browse:hover { background: #b9172f; border-color: #b9172f; }
@@ -142,10 +142,34 @@ select, input, textarea, .status button, #more {
 #doc-stage .detail { color: var(--muted); }
 
 /* Reader */
-.reader { color-scheme: light; background: var(--reading); color: var(--ink); }
+.reader { color-scheme: light; background: var(--reading); color: var(--ink); transition: background-color .35s, color .35s; }
+.dark-reader .reader { color-scheme: dark; }
 .doc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }
 .doc-line select { max-width: 100%; }
 .doc-line a { color: inherit; }
+.doc-line .reader-theme { margin-left: auto; }
+/* The light/dark switch (theme.js). Its dark colour scheme gives the track the same red as the list's arrows. */
+.reader button.reader-theme { color-scheme: dark; position: relative; flex: none; width: 52px; height: 28px; padding: 0; background: var(--accent); border: 0; border-radius: 14px; touch-action: pan-y; }
+.reader-theme span { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 11px; background: #ffffff; box-shadow: 0 1px 4px rgb(0 0 0 / .4); transform: translateX(var(--x, 0px)); transition: transform .4s cubic-bezier(.3, 1.6, .5, 1), width .15s, margin .15s, background-color .3s; }
+.reader-theme[aria-checked="true"] span { background: #0a0a0a; transform: translateX(var(--x, 24px)); }
+/* The knob shows a sun, which turns into a moon. */
+.reader-theme span::before { content: ""; position: absolute; inset: 0; width: 12px; height: 12px; margin: auto; border-radius: 50%; box-shadow: inset 0 0 0 6px #e08a00; transition: box-shadow .35s, transform .5s; }
+.reader-theme[aria-checked="true"] span::before { box-shadow: inset -4px -2px 0 0 #f2f2f2; transform: rotate(-30deg); }
+.reader-theme:hover span { box-shadow: 0 1px 4px rgb(0 0 0 / .4), 0 0 0 3px rgb(255 255 255 / .3); }
+/* Pressing squashes the knob toward the side it can move to. */
+.reader-theme:active span { width: 28px; }
+.reader-theme[aria-checked="true"]:active span { margin-left: -6px; }
+.reader-theme.dragging { cursor: grabbing; }
+.reader-theme.reader-theme.dragging span { width: 22px; margin-left: 0; transition: background-color .3s; }
+.reader-theme.changed { animation: switched .55s ease-out; }
+@keyframes switched {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 70%, transparent); }
+  to { box-shadow: 0 0 0 14px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader, .reader-theme span, .reader-theme span::before { transition: none !important; }
+  .reader-theme.changed { animation-duration: 1ms; }
+}
 #folds button { padding: 0; background: none; border: 0; text-decoration: underline; }
 #folds button + button { margin-left: 12px; }
 h1 {

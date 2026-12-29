@@ -7,6 +7,7 @@
   <title>Speculus</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body data-pane="reader">
@@ -61,6 +62,7 @@
           <button type="button" id="open-all">Expand all</button>
         </span>
         <button type="button" id="experts" aria-pressed="true" hidden>What do experts say?</button>
+        <button type="button" class="reader-theme" role="switch" aria-checked="false" aria-label="Dark page" title="Light or dark page"><span></span></button>
       </div>
       <h1 id="doc-title"></h1>
       <p id="doc-stage" role="status" hidden></p>
@@ -72,7 +74,8 @@
           highlight a passage, and see what people on the left, on the right and in the middle think of it.</p>
         <p class="actions"><button type="button" id="browse">Browse bills</button>
           <button type="button" id="continue" hidden></button>
-          <button type="button" id="join" hidden>Create an account</button></p>
+          <button type="button" id="join" hidden>Create an account</button>
+          <button type="button" class="reader-theme" role="switch" aria-checked="false" aria-label="Dark page" title="Light or dark page"><span></span></button></p>
         <h2>How it works</h2>
         <ul>
           <li><b>Read the real thing.</b> Bills are split into sections you can fold, with the studies that committees cite.</li>

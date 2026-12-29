@@ -38,7 +38,8 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
 - `public/layout.js`: finds the paragraphs, headings and tables in a bill's plain text
 - `public/store.js`: the page's copy of the annotations, saved to the server as they change
-- `public/style.css`: colours are variables at the top; light and dark follow the system
+- `public/style.css`: colours are variables at the top; the frame is dark and the reading panel is light unless the visitor switches it
+- `public/theme.js`: the reading panel's light or dark switch
 
 ## Good to know
 
