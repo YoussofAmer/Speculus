@@ -163,6 +163,10 @@ export async function vote(id, value) {
 const byPosition = (list, version) => list.filter((a) => a.version === version).sort((a, b) => a.start - b.start);
 export const all = () => items;
 export const forVersion = (version) => byPosition(items, version);
+/** Notes in this page that you reported, until it is loaded again. */
+export function markReported(id) {
+  others = others.map((a) => (a.id === id ? { ...a, reported: true } : a));
+}
 export const publicFor = (version) => byPosition(others, version);
 export const rankedFor = (version) => others.filter((a) => a.version === version); // most votes first
 

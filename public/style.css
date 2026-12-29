@@ -237,7 +237,7 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 .actions button[aria-pressed="true"] { color: var(--ink); font-weight: 650; }
 .note { margin: 8px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-#annotations .detail, #inbox .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+#annotations .detail, #inbox .detail, #moderation .detail { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .edited:empty { display: none; }
 .edited { font-style: italic; }
 .votes { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-variant-numeric: tabular-nums; }
@@ -265,6 +265,14 @@ textarea { display: block; width: 100%; margin: 8px 0 4px; resize: vertical; fie
 #inbox-list .unread { border-left-color: var(--ink); }
 #inbox-list .unread .what, #account .unread { font-weight: 650; }
 #inbox-list .what { overflow-wrap: anywhere; }
+
+/* Reports */
+#report-reasons label { margin-bottom: 4px; }
+#report .hint { margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+.actions button:disabled { color: var(--muted); cursor: default; }
+#moderation h3 { padding: 14px 16px 6px; font-size: 14px; }
+#moderation .quote { background: var(--page); font-size: 13px; }
+#moderation article ul { margin: 8px 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
 
 /* Accounts and trust scores */
 #account { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }

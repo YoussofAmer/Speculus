@@ -1,4 +1,4 @@
-"""Storage for bills, their text versions, accounts, annotations, votes, replies and notifications.
+"""Storage for bills, their text versions, accounts, annotations, votes, replies, notifications and reports.
 
 Uses PostgreSQL when DATABASE_URL is set, as it is online. Otherwise it uses a SQLite file,
 created on first run; set DB_PATH in .env to keep that elsewhere. Every query below runs on
@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     party         TEXT NOT NULL CHECK (party IN ('left', 'moderate', 'conservative')),
-    created_at    TEXT NOT NULL
+    created_at    TEXT NOT NULL,
+    is_moderator  INTEGER NOT NULL DEFAULT 0   -- set by make_moderator.py
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users (lower(username));
 
@@ -92,23 +93,44 @@ CREATE TABLE IF NOT EXISTS comments (
     speaker       INTEGER NOT NULL,           -- 0 is the note's author, others are "Reader 1", "Reader 2"...
     text          TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    edited_at     TEXT
+    edited_at     TEXT,
+    hidden        INTEGER NOT NULL DEFAULT 0  -- 1 when a moderator has hidden it
 );
 CREATE INDEX IF NOT EXISTS comments_annotation ON comments (annotation_id, id);
 CREATE INDEX IF NOT EXISTS comments_user ON comments (user_id, created_at);
 
--- What a note's author sees in the inbox. A note has one row per reply and at most one for its upvotes.
+-- The inbox. A note's author gets one row per reply and at most one for its upvotes. Whoever
+-- wrote a note or comment also gets a row when a moderator hides or restores it.
 CREATE TABLE IF NOT EXISTS notifications (
     id            {identity},
     user_id       INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     annotation_id TEXT NOT NULL REFERENCES annotations (id) ON DELETE CASCADE,
     comment_id    INTEGER REFERENCES comments (id) ON DELETE CASCADE,  -- NULL for upvotes
     created_at    TEXT NOT NULL,
-    is_read       INTEGER NOT NULL DEFAULT 0
+    is_read       INTEGER NOT NULL DEFAULT 0,
+    kind          TEXT                         -- 'hidden' or 'restored' by a moderator; NULL for replies and upvotes
 );
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, id);
 CREATE INDEX IF NOT EXISTS notifications_annotation ON notifications (annotation_id);
 CREATE INDEX IF NOT EXISTS notifications_comment ON notifications (comment_id);
+
+CREATE TABLE IF NOT EXISTS reports (
+    id            {identity},
+    annotation_id TEXT NOT NULL REFERENCES annotations (id) ON DELETE CASCADE,
+    comment_id    INTEGER REFERENCES comments (id) ON DELETE CASCADE,  -- NULL when the note itself is reported
+    reporter_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    reason        TEXT NOT NULL,
+    details       TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    decision      TEXT CHECK (decision IN ('hide', 'keep')),  -- NULL while it waits for a moderator
+    decided_at    TEXT,
+    decided_by    INTEGER REFERENCES users (id) ON DELETE SET NULL
+);
+-- One report per person for each note and each comment.
+CREATE UNIQUE INDEX IF NOT EXISTS reports_note ON reports (annotation_id, reporter_id) WHERE comment_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS reports_comment ON reports (comment_id, reporter_id) WHERE comment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS reports_annotation ON reports (annotation_id);
+CREATE INDEX IF NOT EXISTS reports_reporter ON reports (reporter_id, created_at);
 
 -- annotation_id has no foreign key on purpose: votes outlive a deleted note, so
 -- nobody can repair their score by deleting the notes that hurt it.
@@ -126,6 +148,7 @@ CREATE INDEX IF NOT EXISTS votes_voter ON votes (voter_id);
 DAY = 86400
 COMMENTS_PER_WINDOW = 20  # per person
 COMMENT_WINDOW = 600  # seconds
+REPORTS_PER_DAY = 30  # per person
 Errors = (sqlite3.Error,)  # what callers should catch; init() adds PostgreSQL's
 _pool = None
 
@@ -189,7 +212,9 @@ def init():
                                   ("bill_versions", "sort_order INTEGER"),
                                   ("annotations", "sources TEXT NOT NULL DEFAULT '[]'"),
                                   ("annotations", "locked INTEGER NOT NULL DEFAULT 0"),
-                                  ("annotations", "published_at TEXT"), ("annotations", "edited_at TEXT")):
+                                  ("annotations", "published_at TEXT"), ("annotations", "edited_at TEXT"),
+                                  ("users", "is_moderator INTEGER NOT NULL DEFAULT 0"),
+                                  ("comments", "hidden INTEGER NOT NULL DEFAULT 0"), ("notifications", "kind TEXT")):
                 if column.split()[0] not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
             c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
@@ -215,6 +240,9 @@ def init():
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS locked INTEGER NOT NULL DEFAULT 0")
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS published_at TEXT")
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS edited_at TEXT")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_moderator INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE comments ADD COLUMN IF NOT EXISTS hidden INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE notifications ADD COLUMN IF NOT EXISTS kind TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
 
 
@@ -280,7 +308,7 @@ def delete_session(token_hash):
 
 def session_user(token_hash):
     with connect() as c:
-        return c.execute("""SELECT u.id, u.username, u.party FROM sessions s JOIN users u ON u.id = s.user_id
+        return c.execute("""SELECT u.id, u.username, u.party, u.is_moderator FROM sessions s JOIN users u ON u.id = s.user_id
                             WHERE s.token_hash = :token AND s.expires_at > :now""",
                          {"token": token_hash, "now": int(time.time())}).fetchone()
 
@@ -316,7 +344,7 @@ def vote(annotation_id, voter_id, value):
         else:
             c.execute("DELETE FROM votes WHERE annotation_id = :note AND voter_id = :voter", ids)
         if value == 1 and not (before and before["value"] == 1):
-            c.execute("DELETE FROM notifications WHERE annotation_id = :note AND comment_id IS NULL", ids)
+            c.execute("DELETE FROM notifications WHERE annotation_id = :note AND comment_id IS NULL AND kind IS NULL", ids)
             _notify(c, note["user_id"], annotation_id)
         return _score(c, note["user_id"])
 
@@ -453,7 +481,10 @@ def public_annotations(version_id, viewer_id):
         scores = {author: _score(c, author) for author in {r["user_id"] for r in rows}}
         votes = {r["annotation_id"]: r["value"] for r in c.execute(
             "SELECT annotation_id, value FROM votes WHERE voter_id = :viewer", viewer)}
-        return [{**_annotation(r), "score": scores[r["user_id"]], "myVote": votes.get(r["id"], 0)} for r in rows]
+        reported = {r["annotation_id"] for r in c.execute(
+            "SELECT annotation_id FROM reports WHERE reporter_id = :viewer AND comment_id IS NULL", viewer)}
+        return [{**_annotation(r), "score": scores[r["user_id"]], "myVote": votes.get(r["id"], 0),
+                 "reported": r["id"] in reported} for r in rows]
 
 
 def save_annotation(a, user_id):
@@ -515,15 +546,20 @@ def comments(annotation_id, viewer_id):
     """The replies to a public note, or to the viewer's own. None if the viewer may not see them.
 
     Like public_annotations, this must not say who anyone is: only a number within this note.
+    Only the writer still gets the text of a comment that a moderator has hidden.
     """
     with connect() as c:
         note = c.execute("SELECT user_id, status, locked FROM annotations WHERE id = :id", {"id": annotation_id}).fetchone()
         if not note or (note["status"] != "published" and note["user_id"] != viewer_id):
             return None
         rows = c.execute("SELECT * FROM comments WHERE annotation_id = :id ORDER BY id", {"id": annotation_id}).fetchall()
+        reported = {r["comment_id"] for r in c.execute(
+            "SELECT comment_id FROM reports WHERE annotation_id = :id AND reporter_id = :viewer AND comment_id IS NOT NULL",
+            {"id": annotation_id, "viewer": viewer_id or 0})}
         return {"locked": bool(note["locked"]), "comments": [
-            {"id": r["id"], "speaker": r["speaker"], "text": r["text"], "mine": r["user_id"] == viewer_id,
-             "createdAt": r["created_at"], "editedAt": r["edited_at"]} for r in rows]}
+            {"id": r["id"], "speaker": r["speaker"], "mine": r["user_id"] == viewer_id,
+             "text": "" if r["hidden"] and r["user_id"] != viewer_id else r["text"],
+             "hidden": bool(r["hidden"]), "reported": r["id"] in reported, "createdAt": r["created_at"], "editedAt": r["edited_at"]} for r in rows]}
 
 
 def _open_note(c, annotation_id):
@@ -564,7 +600,7 @@ def edit_comment(annotation_id, comment_id, user_id, text):
     with connect() as c:
         _open_note(c, annotation_id)
         return c.execute("""UPDATE comments SET text = :text, edited_at = :now
-                            WHERE id = :id AND annotation_id = :note AND user_id = :user""",
+                            WHERE id = :id AND annotation_id = :note AND user_id = :user AND hidden = 0""",
                          {"text": text, "now": now(), "id": comment_id, "note": annotation_id, "user": user_id}).rowcount > 0
 
 
@@ -578,20 +614,22 @@ def delete_comment(annotation_id, comment_id, user_id):
 
 # ---------- Inbox ----------
 
-def _notify(c, user_id, annotation_id, comment_id=None):
-    c.execute("""INSERT INTO notifications (user_id, annotation_id, comment_id, created_at)
-                 VALUES (:user, :note, :comment, :now)""",
-              {"user": user_id, "note": annotation_id, "comment": comment_id, "now": now()})
+def _notify(c, user_id, annotation_id, comment_id=None, kind=None):
+    c.execute("""INSERT INTO notifications (user_id, annotation_id, comment_id, kind, created_at)
+                 VALUES (:user, :note, :comment, :kind, :now)""",
+              {"user": user_id, "note": annotation_id, "comment": comment_id, "kind": kind, "now": now()})
 
 
 def inbox(user_id):
     """The newest notifications and the number unread. They never say who voted or replied."""
     upvotes = "(SELECT count(*) FROM votes WHERE annotation_id = n.annotation_id AND value = 1)"
-    # Upvotes can be withdrawn after the notification was made.
-    mine = f"n.user_id = :user AND (n.comment_id IS NOT NULL OR {upvotes} > 0)"
+    # Upvotes can be withdrawn, and replies hidden, after the notification was made.
+    mine = f"""n.user_id = :user AND (n.kind IS NOT NULL
+               OR (n.comment_id IS NULL AND {upvotes} > 0)
+               OR EXISTS (SELECT 1 FROM comments WHERE id = n.comment_id AND hidden = 0))"""
     with connect() as c:
         rows = c.execute(f"""
-            SELECT n.id, n.created_at, n.is_read, n.annotation_id, n.comment_id, {upvotes} AS upvotes,
+            SELECT n.id, n.created_at, n.is_read, n.annotation_id, n.comment_id, n.kind, {upvotes} AS upvotes,
                    m.text, m.speaker, a.version_id, a.quote, b.congress, b.type, b.number, b.title
             FROM notifications n
             JOIN annotations a ON a.id = n.annotation_id
@@ -603,7 +641,8 @@ def inbox(user_id):
                            {"user": user_id}).fetchone()["n"]
     return {"unread": unread, "items": [{
         "id": r["id"], "createdAt": r["created_at"], "read": bool(r["is_read"]),
-        "kind": "upvotes" if r["comment_id"] is None else "reply",
+        "kind": r["kind"] or ("upvotes" if r["comment_id"] is None else "reply"),
+        "about": "note" if r["comment_id"] is None else "comment",
         "upvotes": r["upvotes"], "speaker": r["speaker"], "text": r["text"] and r["text"][:200],
         "annotation": r["annotation_id"], "version": r["version_id"], "quote": r["quote"][:200],
         "doc": {"congress": str(r["congress"]), "type": r["type"], "number": str(r["number"]), "title": r["title"]},
@@ -615,3 +654,103 @@ def mark_read(user_id, last_id, only=False):
     with connect() as c:
         c.execute(f"UPDATE notifications SET is_read = 1 WHERE user_id = :user AND id {'=' if only else '<='} :id",
                   {"user": user_id, "id": last_id})
+
+
+# ---------- Reports and moderation ----------
+
+def report(annotation_id, comment_id, reporter_id, reason, details):
+    """Reports a public note, or one comment on it. Reporting the same thing twice changes nothing."""
+    ids = {"note": annotation_id, "comment": comment_id, "user": reporter_id}
+    with connect() as c:
+        if comment_id is None:
+            found = c.execute("SELECT user_id FROM annotations WHERE id = :note AND status = 'published'", ids).fetchone()
+        else:
+            found = c.execute("""SELECT m.user_id FROM comments m JOIN annotations a ON a.id = m.annotation_id
+                                 WHERE m.id = :comment AND a.id = :note AND a.status = 'published' AND m.hidden = 0""",
+                              ids).fetchone()
+        if not found:
+            raise Refused("This is no longer public.")
+        if found["user_id"] == reporter_id:
+            raise Refused("You cannot report yourself. You can delete what you wrote.")
+        since = datetime.fromtimestamp(time.time() - DAY, timezone.utc).isoformat(timespec="milliseconds")
+        if c.execute("SELECT count(*) AS n FROM reports WHERE reporter_id = :user AND created_at > :since",
+                     {"user": reporter_id, "since": since}).fetchone()["n"] >= REPORTS_PER_DAY:
+            raise Refused("You have sent many reports today. Try again tomorrow.")
+        c.execute("""INSERT INTO reports (annotation_id, comment_id, reporter_id, reason, details, created_at)
+                     VALUES (:note, :comment, :user, :reason, :details, :now) ON CONFLICT DO NOTHING""",
+                  {**ids, "reason": reason, "details": details, "now": now()})
+
+
+# Reports that wait for a moderator. What is private or already hidden needs no decision.
+_WAITING = """
+    FROM reports r
+    JOIN annotations a ON a.id = r.annotation_id
+    LEFT JOIN comments m ON m.id = r.comment_id
+    JOIN bill_versions v ON v.id = a.version_id
+    JOIN bills b ON b.id = v.bill_id
+    WHERE r.decision IS NULL AND a.status = 'published' AND (r.comment_id IS NULL OR m.hidden = 0) """
+_TARGET = """a.id AS annotation_id, a.note, a.sources, a.quote, a.version_id,
+    b.congress, b.type, b.number, b.title, m.id AS comment_id, m.text """
+
+
+def waiting_reports():
+    """How many notes and comments wait for a decision."""
+    with connect() as c:
+        return c.execute(f"SELECT count(*) AS n FROM (SELECT DISTINCT r.annotation_id, r.comment_id {_WAITING}) AS t"
+                         ).fetchone()["n"]
+
+
+def moderation():
+    """What moderators see. Like readers, they are not told who wrote or reported anything."""
+    def target(r):
+        return {"annotation": r["annotation_id"], "comment": r["comment_id"], "version": r["version_id"],
+                "doc": {"congress": str(r["congress"]), "type": r["type"], "number": str(r["number"]), "title": r["title"]},
+                "quote": r["quote"][:300], "note": r["note"], "sources": json.loads(r["sources"]), "text": r["text"],
+                "reports": []}
+
+    with connect() as c:
+        waiting = {}
+        for r in c.execute(f"""SELECT r.reason, r.details, r.created_at, {_TARGET} {_WAITING}
+                               ORDER BY r.id LIMIT 500""").fetchall():
+            item = waiting.setdefault((r["annotation_id"], r["comment_id"]), target(r))
+            item["reports"].append({"reason": r["reason"], "details": r["details"], "createdAt": r["created_at"]})
+        joins = "JOIN bill_versions v ON v.id = a.version_id JOIN bills b ON b.id = v.bill_id"
+        notes = c.execute(f"""SELECT {_TARGET} FROM annotations a {joins} LEFT JOIN comments m ON m.id IS NULL
+                              WHERE a.status = 'hidden' ORDER BY a.updated_at DESC LIMIT 100""").fetchall()
+        comments = c.execute(f"""SELECT {_TARGET} FROM comments m JOIN annotations a ON a.id = m.annotation_id {joins}
+                                 WHERE m.hidden = 1 ORDER BY m.id DESC LIMIT 100""").fetchall()
+    return {"waiting": list(waiting.values()), "hidden": [target(r) for r in [*notes, *comments]]}
+
+
+def moderate(moderator_id, annotation_id, comment_id, action):
+    """Carries out "hide", "keep" (close the reports) or "restore". False if there is nothing to do."""
+    ids = {"note": annotation_id, "comment": comment_id}
+    same = "comment_id IS NULL" if comment_id is None else "comment_id = :comment"
+    with connect() as c:
+        if action != "keep":
+            hide = action == "hide"
+            if comment_id is None:
+                found = c.execute(f"""UPDATE annotations SET status = '{'hidden' if hide else 'published'}'
+                                      WHERE id = :note AND status = '{'published' if hide else 'hidden'}'
+                                      RETURNING user_id""", {"note": annotation_id}).fetchone()
+            else:
+                found = c.execute(f"""UPDATE comments SET hidden = {int(hide)} WHERE id = :comment
+                                      AND annotation_id = :note AND hidden = {int(not hide)} RETURNING user_id""", ids).fetchone()
+            if not found:
+                return False
+            # Only the latest decision matters to the writer.
+            c.execute(f"DELETE FROM notifications WHERE annotation_id = :note AND {same} AND kind IS NOT NULL", ids)
+            _notify(c, found["user_id"], annotation_id, comment_id, "hidden" if hide else "restored")
+        if action == "restore":
+            return True
+        closed = c.execute(f"""UPDATE reports SET decision = :action, decided_at = :now, decided_by = :moderator
+                               WHERE annotation_id = :note AND {same} AND decision IS NULL""",
+                           {**ids, "action": action, "now": now(), "moderator": moderator_id}).rowcount
+        return action == "hide" or closed > 0
+
+
+def set_moderator(username, on):
+    """False if there is no such account."""
+    with connect() as c:
+        return c.execute("UPDATE users SET is_moderator = :on WHERE lower(username) = lower(:username)",
+                         {"on": int(on), "username": username}).rowcount > 0

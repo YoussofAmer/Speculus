@@ -88,6 +88,10 @@
         <p id="inbox-status" class="status" role="status"></p>
         <ul id="inbox-list"></ul>
       </div>
+      <div id="moderation" hidden>
+        <p id="moderation-status" class="status" role="status"></p>
+        <div id="moderation-list"></div>
+      </div>
     </div>
   </aside>
 
@@ -120,6 +124,22 @@
         <button type="submit" class="primary">Log in</button>
         <button type="button" id="login-switch">Create an account</button>
         <button type="button" id="login-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="report" aria-labelledby="report-title">
+    <form>
+      <h2 id="report-title">Report</h2>
+      <fieldset id="report-reasons">
+        <legend>What is wrong with it?</legend>
+      </fieldset>
+      <label>Details (optional) <textarea name="details" rows="3" maxlength="500"></textarea></label>
+      <p class="hint">A moderator will look at it. Neither they nor the writer will see who reported it.</p>
+      <p id="report-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="primary">Send report</button>
+        <button type="button" id="report-cancel">Cancel</button>
       </div>
     </form>
   </dialog>

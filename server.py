@@ -18,6 +18,8 @@ GET, POST /api/comments/<annotation id>             -> read the comments on a no
 PUT, DELETE /api/comments/<annotation id>/<id>      -> change your comment, or delete one of yours or on your note
 GET /api/notifications                              -> your inbox: comments and upvotes on your notes
 PUT /api/notifications                              -> mark as read: {"id": 5} for one, {"upTo": 5} for all until then
+POST /api/reports                                   -> report a note or comment: {"annotation", "comment", "reason", "details"}
+GET, PUT /api/moderation                            -> moderators only: reported and hidden things, and what to do with them
 """
 import gzip
 import hashlib
@@ -59,6 +61,8 @@ CACHE_ENTRIES = 200
 MAX_BODY = 10_000_000
 MAX_SOURCES = 20  # per note
 MAX_COMMENT = 2000  # characters
+MAX_DETAILS = 500  # characters in a report
+REPORT_REASONS = {"abuse", "threat", "private", "false", "spam", "other"}  # app.js has their names
 SIGNUPS_PER_DAY = 5  # per network address, when public
 _random_salt = secrets.token_hex()
 
@@ -487,6 +491,15 @@ def check_comment(data):
     return text.strip()
 
 
+def check_target(data):
+    """The note and, if it is about a comment, the comment that a request names."""
+    note, comment = (data.get("annotation"), data.get("comment")) if isinstance(data, dict) else (None, None)
+    if not (isinstance(note, str) and re.fullmatch(r"[\w-]{1,64}", note)
+            and (comment is None or type(comment) is int and 0 < comment < 2**31)):
+        raise ApiError(400, "Invalid request.")
+    return note, comment
+
+
 def check_account(data, signup):
     username, password = (data.get(k) if isinstance(data, dict) else None for k in ("username", "password"))
     if not isinstance(username, str) or not isinstance(password, str) or len(password) > 200:
@@ -557,10 +570,14 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ApiError(404, "This note is no longer public.")
             return found
         if url.path == "/api/notifications":
-            return db.inbox(self.require_user()["id"])
+            return self.inbox(self.require_user())
+        if url.path == "/api/moderation":
+            self.require_moderator()
+            return db.moderation()
         if url.path == "/api/me":
             user = self.user()
             return {"user": user and {"username": user["username"], "party": user["party"],
+                                      "moderator": bool(user["is_moderator"]),
                                       "score": db.score(user["id"])}}
         if match and match[2] in BILL_TYPES:
             return get_document(*match.groups(), query.get("version"))
@@ -576,6 +593,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self.write_comment(replies[1], replies[2] and int(replies[2]))
         if url.path == "/api/notifications" and self.command == "PUT":
             return self.mark_read()
+        if url.path == "/api/reports" and self.command == "POST":
+            return self.report()
+        if url.path == "/api/moderation" and self.command == "PUT":
+            return self.moderate()
         if self.command == "POST":
             return self.api_account(url.path)
         match = re.fullmatch(r"/api/(annotations|votes)/([\w-]{1,64})", url.path)
@@ -616,15 +637,47 @@ class Handler(SimpleHTTPRequestHandler):
             raise ApiError(403, "That comment is not yours, or it was deleted.")
         return db.comments(annotation_id, user_id) or {"locked": False, "comments": []}
 
-    def mark_read(self):
+    def report(self):
         user_id = self.require_user()["id"]
+        data = self.read_json()
+        note, comment = check_target(data)
+        details = data.get("details", "")
+        if not isinstance(data.get("reason"), str) or data["reason"] not in REPORT_REASONS:
+            raise ApiError(400, "Choose a reason.")
+        if not isinstance(details, str) or len(details) > MAX_DETAILS:
+            raise ApiError(400, f"Details can have up to {MAX_DETAILS} characters.")
+        db.report(note, comment, user_id, data["reason"], details.strip())
+        return {"ok": True}
+
+    def moderate(self):
+        moderator = self.require_moderator()
+        data = self.read_json()
+        note, comment = check_target(data)
+        if data.get("action") not in ("hide", "keep", "restore"):
+            raise ApiError(400, "Invalid action.")
+        if not db.moderate(moderator["id"], note, comment, data["action"]):
+            raise ApiError(409, "This was already handled, or its author removed it.")
+        return db.moderation()
+
+    def require_moderator(self):
+        user = self.require_user()
+        if not user["is_moderator"]:
+            raise ApiError(403, "Only moderators can do that.")
+        return user
+
+    def inbox(self, user):
+        found = db.inbox(user["id"])
+        return {**found, "reports": db.waiting_reports()} if user["is_moderator"] else found
+
+    def mark_read(self):
+        user = self.require_user()
         data = self.read_json()
         only = isinstance(data, dict) and "id" in data
         last = data.get("id" if only else "upTo") if isinstance(data, dict) else None
         if type(last) is not int or not 0 <= last < 2**31:
             raise ApiError(400, "Invalid notification.")
-        db.mark_read(user_id, last, only)
-        return db.inbox(user_id)
+        db.mark_read(user["id"], last, only)
+        return self.inbox(user)
 
     def api_account(self, path):
         if path == "/api/logout":

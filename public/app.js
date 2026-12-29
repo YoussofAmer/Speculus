@@ -572,7 +572,8 @@ function voteView(a) {
 /** Someone else's note. The server sends only the author's trust score, never who they are. */
 function publicCard(a) {
   const card = el("article", { className: a.color }, quoteButton(a),
-    el("p", { className: "note", textContent: a.note }), editedLabel(a), sourceList(a.sources), scoreView(a.score), voteView(a), threadView(a, false));
+    el("p", { className: "note", textContent: a.note }), editedLabel(a), sourceList(a.sources), scoreView(a.score), voteView(a),
+    el("div", { className: "actions" }, reportButton(a.reported, { annotation: a.id }, () => { store.markReported(a.id); renderAnnotations(); })), threadView(a, false));
   card.dataset.id = a.id;
   return card;
 }
@@ -622,6 +623,7 @@ function annotationCard(a) {
 
   const card = el("article", { className: a.color }, quote, note, editedLabel(a));
   if (uncited) card.append(el("p", { className: "detail", textContent: "Public notes now need a source. Add one to edit this note." }));
+  if (a.status === "hidden") card.append(el("p", { className: "detail", textContent: "A moderator hid this note. Only you can see it." }));
   card.append(sources.node, el("div", { className: "actions" }, share, lock, recolor, remove));
   if (published) card.append(el("p", { className: "detail", textContent: `Votes: ${signed(a.votes)}` }));
   if (published || a.comments) card.append(threadView(a, true));
@@ -782,7 +784,7 @@ function makeThread(id, own) {
     list.replaceChildren(...(comments ?? []).map(commentView));
     form.hidden = !me || !isOpen();
     logIn.hidden = !!me || !isOpen();
-    info.textContent = note.status !== "published" ? "This note is private, so only you can see these comments."
+    info.textContent = note.status !== "published" ? "This note is not public, so only you can see these comments."
       : note.locked ? (own ? "You locked the comments." : "The author locked the comments.")
       : comments && !comments.length ? "No comments yet." : "";
   }
@@ -806,9 +808,10 @@ function makeThread(id, own) {
       item.append(box, el("div", { className: "actions" }, save, cancel));
       return item;
     }
-    item.append(el("p", { className: "note", textContent: c.text }));
+    if (c.hidden) item.append(el("p", { className: "detail", textContent: `A moderator hid this comment.${c.mine ? " Only you can see its text." : ""}` }));
+    if (c.text) item.append(el("p", { className: "note", textContent: c.text }));
     const actions = el("div", { className: "actions" });
-    if (c.mine && isOpen()) {
+    if (c.mine && isOpen() && !c.hidden) {
       const edit = el("button", { type: "button", textContent: "Edit" });
       edit.addEventListener("click", () => {
         editing = { id: c.id, text: c.text };
@@ -821,6 +824,9 @@ function makeThread(id, own) {
       const remove = el("button", { type: "button", textContent: "Delete" });
       remove.addEventListener("click", () => confirm("Delete this comment?") && run("DELETE", `${url}/${c.id}`));
       actions.append(remove);
+    }
+    if (!c.mine && !c.hidden && note.status === "published") {
+      actions.append(reportButton(c.reported, { annotation: id, comment: c.id }, load));
     }
     if (actions.children.length) item.append(actions);
     return item;
@@ -847,14 +853,16 @@ let lastActive = Date.now();
 
 const inboxButton = el("button", { type: "button", id: "inbox-button" });
 inboxButton.addEventListener("click", () => {
-  showInbox($("inbox").hidden);
+  showView($("inbox").hidden ? "inbox" : "annotations");
   if (!$("inbox").hidden) loadInbox(true);
 });
 
-function showInbox(open) {
-  $("inbox").hidden = !open;
-  $("annotations").hidden = $("notes-status").hidden = $("scope").hidden = open;
-  $("notes-title").textContent = open ? "Inbox" : "Annotations";
+/** Shows one of the three views of the right panel: annotations, inbox or moderation. */
+function showView(name) {
+  $("inbox").hidden = name !== "inbox";
+  $("moderation").hidden = name !== "moderation";
+  $("annotations").hidden = $("notes-status").hidden = $("scope").hidden = name !== "annotations";
+  $("notes-title").textContent = { annotations: "Annotations", inbox: "Inbox", moderation: "Moderation" }[name];
   drawInbox();
 }
 
@@ -890,12 +898,19 @@ function drawInbox() {
   const unread = inbox.unread ? ` (${inbox.unread})` : "";
   inboxButton.textContent = open ? "Back to annotations" : `Inbox${unread}`;
   inboxButton.classList.toggle("unread", !open && inbox.unread > 0);
+  const reports = inbox.reports ? ` (${inbox.reports})` : "";
+  const moderating = !$("moderation").hidden;
+  moderateButton.hidden = !me.moderator;
+  moderateButton.textContent = moderating ? "Back to annotations" : `Reports${reports}`;
+  moderateButton.classList.toggle("unread", !moderating && inbox.reports > 0);
   document.querySelector('[data-show="notes"]').textContent = `Annotations${unread}`;
   $("inbox-read").hidden = !inbox.unread;
   $("inbox-status").textContent = inbox.items.length ? ""
     : inbox.loaded ? "Nothing yet. Comments and upvotes on your public notes appear here." : "Loading…";
   $("inbox-list").replaceChildren(...inbox.items.map((n) => {
     const what = n.kind === "reply" ? `Reader ${n.speaker} commented: ${n.text}`
+      : n.kind === "hidden" ? `A moderator hid your ${n.about} after a report. Only you can see it now.`
+      : n.kind === "restored" ? `A moderator made your ${n.about} visible again.`
       : `${n.upvotes} ${n.upvotes === 1 ? "person has" : "people have"} upvoted your note`;
     const button = el("button", { type: "button", className: n.read ? "" : "unread" },
       el("span", { className: "what", textContent: what }),
@@ -909,17 +924,119 @@ $("inbox-read").addEventListener("click", () => markRead({ upTo: inbox.items[0].
 
 async function openNotification(n) {
   if (!n.read) markRead({ id: n.id });
-  showInbox(false);
+  await openNote(n);
+}
+
+/** Opens a bill at one note, and its comments if n is about one. */
+async function openNote(n) {
+  showView("annotations");
   if (state.doc?.version === n.version) revealHighlight(n.annotation);
   else await openDocument(n.doc, n.version, n.annotation);
   if (state.doc?.version !== n.version) return; // it failed to open, or another document was chosen
   showPane("notes");
   const thread = threads.get(n.annotation);
-  if (n.kind === "reply" && thread) {
+  if ((n.about === "comment" || n.comment) && thread) {
     if (thread.node.open) thread.load();
     thread.node.open = true; // this loads the comments
   }
   cardFor(n.annotation)?.scrollIntoView({ block: "nearest" });
+}
+
+// ---------- Reports and moderation ----------
+
+// The names in server.py's REPORT_REASONS.
+const REASONS = {
+  abuse: "Insults, hate or harassment",
+  threat: "Threats or calls for violence",
+  private: "Shares someone's private information",
+  false: "False claim, or a source that doesn't support it",
+  spam: "Spam or advertising",
+  other: "Something else",
+};
+let reporting = null; // {target, done} while the report window is open
+
+function reportButton(reported, target, done) {
+  const button = el("button", { type: "button", textContent: reported ? "Reported" : "Report", disabled: !!reported });
+  button.addEventListener("click", () => {
+    if (!me) return openLogin();
+    reporting = { target, done };
+    $("report").querySelector("form").reset();
+    $("report-title").textContent = target.comment ? "Report this comment" : "Report this note";
+    $("report-error").textContent = "";
+    $("report").showModal();
+  });
+  return button;
+}
+
+$("report-reasons").append(...Object.entries(REASONS).map(([value, text]) =>
+  el("label", {}, el("input", { type: "radio", name: "reason", value, required: true }), ` ${text}`)));
+$("report-cancel").addEventListener("click", () => $("report").close());
+$("report").querySelector("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const { target, done } = reporting;
+  const submit = e.target.querySelector(".primary");
+  submit.disabled = true;
+  try {
+    await postJson("/api/reports", { ...target, ...Object.fromEntries(new FormData(e.target)) });
+    $("report").close();
+    done();
+  } catch (error) {
+    $("report-error").textContent = error.message;
+  }
+  submit.disabled = false;
+});
+
+const moderateButton = el("button", { type: "button", hidden: true });
+moderateButton.addEventListener("click", () => {
+  showView($("moderation").hidden ? "moderation" : "annotations");
+  if (!$("moderation").hidden) moderation("GET");
+});
+
+/** Loads the reports, or carries out a decision, and shows what is left. */
+async function moderation(method, data) {
+  for (const b of $("moderation").querySelectorAll("button")) b.disabled = true;
+  try {
+    const found = method === "GET" ? await getJson("/api/moderation") : await sendJson(method, "/api/moderation", data);
+    drawModeration(found);
+    inbox.reports = found.waiting.length;
+    drawInbox();
+    $("moderation-status").textContent = found.waiting.length ? "" : "No reports are waiting.";
+  } catch (error) {
+    for (const b of $("moderation").querySelectorAll("button")) b.disabled = false;
+    $("moderation-status").textContent = error.message;
+    return;
+  }
+  if (method === "GET") return;
+  // Notes and comments that are already on the page may have changed too.
+  for (const thread of threads.values()) if (thread.node.open) thread.load();
+  if (state.doc?.version) loadPublicNotes(docRequest);
+}
+
+function drawModeration({ waiting, hidden }) {
+  const card = (item, ...actions) => {
+    const target = { annotation: item.annotation, comment: item.comment };
+    const open = el("button", { type: "button", className: "quote", title: "Show in document",
+      textContent: `${label(item.doc)} · ${item.quote.replace(/\s+/g, " ").trim()}` });
+    open.addEventListener("click", () => openNote(item));
+    const node = el("article", {}, el("p", { className: "detail", textContent: item.comment ? "Comment" : "Note" }),
+      el("p", { className: "note", textContent: (item.comment ? item.text : item.note) || "(no text)" }));
+    if (!item.comment && item.sources.length) node.append(sourceList(item.sources));
+    node.append(open);
+    if (item.reports.length) {
+      node.append(el("ul", {}, ...item.reports.map((r) =>
+        el("li", {}, el("b", { textContent: REASONS[r.reason] ?? r.reason }), r.details ? `: ${r.details}` : "",
+          el("span", { className: "detail", textContent: ` ${when(r.createdAt)}` })))));
+    }
+    node.append(el("div", { className: "actions" }, ...actions.map(([action, text]) => {
+      const button = el("button", { type: "button", textContent: text });
+      button.addEventListener("click", () => moderation("PUT", { ...target, action }));
+      return button;
+    })));
+    return node;
+  };
+  const nodes = waiting.map((item) => card(item, ["hide", "Hide it"], ["keep", "Keep it"]));
+  if (hidden.length) nodes.push(el("h3", { textContent: "Hidden" }), ...hidden.map((item) => card(item, ["restore", "Make visible again"])));
+  $("moderation-list").replaceChildren(...nodes);
 }
 
 for (const event of ["pointerdown", "keydown", "wheel"]) {
@@ -949,7 +1066,7 @@ function renderAccount() {
   if (!me) return $("account").replaceChildren(button);
   const remove = el("button", { type: "button", textContent: "Delete account" });
   remove.addEventListener("click", () => { $("delete-error").textContent = ""; $("delete-account").showModal(); });
-  $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, button, remove, scoreView(me.score));
+  $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, moderateButton, button, remove, scoreView(me.score));
 }
 
 $("delete-cancel").addEventListener("click", () => $("delete-account").close());
