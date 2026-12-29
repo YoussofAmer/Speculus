@@ -8,7 +8,7 @@ const TYPE_LABELS = {
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
 
-const state = { bills: [], categories: [], closed: new Set(), nextOffset: 0, total: 0, doc: null, openKey: null, scope: "document", activeId: null };
+const state = { bills: [], categories: [], open: new Set(), nextOffset: 0, total: 0, doc: null, openKey: null, scope: "document", activeId: null };
 let me = null; // the logged-in user; the page reloads when this changes
 let listRequest = 0;
 let docRequest = 0;
@@ -91,13 +91,13 @@ function renderBills() {
   $("more").hidden = state.nextOffset >= state.total;
 }
 
-/** A collapsible heading. It stays closed between renders, except while filtering. */
+/** A collapsible heading. It starts closed, stays as you left it between renders, and opens while filtering. */
 function section(level, name, count, filtering, ...children) {
   const heading = el(level === "main" ? "h3" : "h4", { textContent: name });
   const summary = el("summary", {}, heading, el("span", { className: "count", textContent: count }));
-  const details = el("details", { className: level, open: filtering || !state.closed.has(name) }, summary, ...children);
+  const details = el("details", { className: level, open: filtering || state.open.has(name) }, summary, ...children);
   summary.addEventListener("click", () => { // runs before the section opens or closes
-    if (!filtering) state.closed[details.open ? "add" : "delete"](name);
+    if (!filtering) state.open[details.open ? "delete" : "add"](name);
   });
   return details;
 }
