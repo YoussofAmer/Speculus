@@ -128,7 +128,29 @@ h1 {
 #doc-text .hang-rest { padding-left: 1.4em; text-indent: -1.4em; }
 #doc-text .centre { margin: .8em 0; text-align: center; text-wrap: balance; }
 #doc-text .right { white-space: pre-line; text-align: right; }
-#doc-text .section { margin: 1.2em 0 .4em; font-weight: 700; }
+#doc-text .section { margin: 2em 0 .6em; padding-top: 1em; border-top: 1px solid var(--line); font-size: 1.12em; line-height: 1.5; font-weight: 700; }
+#doc-text .major, #doc-text .minor { font-weight: 700; line-height: 1.4; }
+#doc-text .major { margin: 2.4em 0 1em; padding: .7em 1em; background: var(--page); border-radius: 4px; font-size: 1.3em; }
+#doc-text .minor { margin: 2em 0 .8em; font-size: 1.15em; }
+#doc-text .major + .section, #doc-text .minor + .section { margin-top: 1em; border-top: 0; padding-top: 0; }
+/* Headings that a bill inserts into another law are not headings of the bill itself. */
+#doc-text .quoted:is(.section, .major, .minor) { margin: 1.2em 0 .4em; padding: 0; background: none; border: 0; font-size: 1em; }
+/* "(a) Findings" gets its own line above its paragraph. */
+#doc-text .headed { margin-top: 1em; padding-left: 0; text-indent: 0; }
+#doc-text .head { display: block; line-height: 1.5; font-weight: 700; }
+/* Plain-language labels. They are not in the text, because highlights are positions in it. */
+#doc-text [data-label]:not(.section) { margin-top: 1.6em; }
+#doc-text [data-label]::before {
+  content: attr(data-label);
+  display: block;
+  margin-bottom: .3em;
+  color: var(--muted);
+  font: 600 13px/1.5 "Source Sans 3", "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  text-align: left;
+  text-indent: 0;
+}
+#doc-text .contents { margin-top: 0; margin-bottom: .2em; line-height: 1.5; }
+#doc-text .contents:is(.major, .minor) { margin: .8em 0 .3em; padding: 0; background: none; font-size: 1em; text-align: left; }
 #doc-text .rule { height: 1px; margin: 1.2em 0; overflow: hidden; background: var(--line); color: transparent; }
 #doc-text .gap { height: 0; overflow: hidden; }
 #doc-text .join { display: none; }

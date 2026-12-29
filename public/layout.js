@@ -10,6 +10,27 @@ const HEADING = /^\s*[`']*(TITLE|Subtitle|SUBTITLE|PART|Part|SUBPART|Subpart|CHA
 
 const CLAUSE = /^\s*[`']*\(/; // (a), (1), ...
 
+// "(b) Findings.--Congress finds": a short heading that runs into its paragraph.
+const RUN_IN = /^\s*[`']*(?:\(\w+\)\s*)+[A-Z](?:(?!\.--)[^;:]){1,200}?\.(?=--)/;
+const CONTENTS_LINE = /^\s*Sec\. \w+\./;
+const RANKS = { division: "major", title: "major", subtitle: "minor", chapter: "minor", subchapter: "minor", part: "minor", subpart: "minor" };
+
+// What a section is for, judged by the words in its official heading.
+const PURPOSES = [
+  [/\bSHORT TITLES?\b/, "What it is called"],
+  [/\bTABLE OF CONTENTS\b/, "Contents"],
+  [/\bFINDINGS?\b/, "Why Congress says it is needed"],
+  [/\bPURPOSES?\b|\bSENSE OF (THE )?(CONGRESS|SENATE|HOUSE)\b|\bSTATEMENT OF POLICY\b/, "Goals and opinions"],
+  [/\bDEFINITIONS?\b|\bDEFINED\b/, "What key terms mean"],
+  [/\bAPPROPRIATIONS?\b|\bFUNDING\b/, "Funding"],
+  [/\bPENALT(Y|IES)\b|\bENFORCEMENT\b/, "Enforcement"],
+  [/\bREPORTS?\b|\bREPORTING\b|\bSTUDY\b|\bSTUDIES\b/, "Reports and studies"],
+  [/\bRULES? OF CONSTRUCTION\b|\bPREEMPTION\b|\bSAVINGS (CLAUSE|PROVISION)\b|\b(RELATIONSHIP TO|EFFECT ON) OTHER LAWS?\b/, "How it fits with other laws"],
+  [/\bSEVERABILITY\b/, "If a court strikes part of it down"],
+  [/\bEFFECTIVE DATES?\b/, "When it takes effect"],
+  [/\bSUNSET\b/, "When it ends"],
+];
+
 const indent = (s) => s.length - s.trimStart().length;
 
 function isCentred(lines) {
@@ -54,7 +75,11 @@ function findTables(lines) {
  * Splits text into blocks that cover it completely and in order:
  * { start, end, kind: "para" | "centre" | "section" | "table" | "right" | "rule" | "gap",
  *   level, hang: "first" | "rest" | "", joins: [[start, end], ...] }
- * joins are line breaks after a hyphen, which must disappear instead of becoming a space.
+ * joins are characters to hide: line breaks after a hyphen, which must not become a space, and the
+ * dashes after a run-in heading. Some blocks also have:
+ *   head: [start, end] of a run-in heading; label: what the part is for, in plain words;
+ *   rank: "major" | "minor" for titles and subtitles; contents: in the table of contents;
+ *   quoted: a heading that the bill inserts into another law
  */
 export function blocks(text) {
   const lines = text.split("\n");
@@ -88,7 +113,7 @@ export function blocks(text) {
     } else {
       while (j < lines.length && wraps(j - 1) && !blank(j) && !table[j] && !RULE.test(lines[j])) j++;
       const own = lines.slice(i, j);
-      const block = { kind: isCentred(own) ? "centre" : SECTION.test(own[0]) ? "section" : "para", joins: [] };
+      const block = { kind: SECTION.test(own[0]) ? "section" : isCentred(own) ? "centre" : "para", joins: [] };
       if (block.kind === "para") {
         const first = indent(own[0]);
         const rest = own.length > 1 ? indent(own[1]) : Math.max(0, first - 4);
@@ -102,5 +127,59 @@ export function blocks(text) {
     }
     i = j;
   }
+  describe(text, result);
   return result;
+}
+
+/** Adds head, label, rank, contents and quoted to the blocks. */
+function describe(text, result) {
+  const read = (block) => text.slice(block.start, block.end);
+  const sections = [];
+  let contents = []; // lines of the table of contents since the last section
+  const endContents = () => {
+    if (contents.length > 1) {
+      let first = contents[0];
+      while (result[first - 1]?.rank) first--; // "TITLE I" above the first line
+      for (let i = first; i <= contents.at(-1); i++) result[i].contents = true;
+    }
+    contents = [];
+  };
+  result.forEach((block, i) => {
+    const own = read(block);
+    block.quoted = /^\s*[`']/.test(own);
+    if (block.kind === "section" && !block.quoted) {
+      endContents();
+      sections.push(i);
+    } else if (block.kind === "centre") {
+      const word = HEADING.exec(own)?.[1].toLowerCase();
+      if (word) block.rank = RANKS[word];
+    } else if (block.kind === "para") {
+      if (CONTENTS_LINE.test(own)) contents.push(i);
+      const head = RUN_IN.exec(own)?.[0];
+      if (head) {
+        const end = block.start + head.length;
+        block.head = [block.start + head.search(/\S/), end];
+        block.joins.push([end, end + 2]);
+      }
+    }
+  });
+  endContents();
+
+  sections.forEach((i, n) => {
+    const heading = read(result[i]).toUpperCase().replace(/\s+/g, " ");
+    const labels = PURPOSES.filter(([pattern]) => pattern.test(heading)).map(([, label]) => label);
+    const body = text.slice(result[i].end, Math.min(result[i].end + 600, result[sections[n + 1]]?.start ?? text.length));
+    if (!labels.length && /\b(is|are)\s+(further\s+)?(amended|repealed)\b/.test(body)) labels.push("Changes to existing law");
+    result[i].label = labels.join(" · ");
+  });
+
+  // Everything before the first section: who, when, why.
+  const opening = result.slice(0, sections[0] ?? result.length).filter((b) => b.kind !== "gap" && b.kind !== "rule");
+  const mark = (block, label) => { if (block) block.label ??= label; };
+  mark(opening[0], "About this document");
+  const name = opening.findIndex((b) => /^\s*(A BILL|AN ACT|((JOINT|CONCURRENT) )?RESOLUTION)\s*$/i.test(read(b)));
+  if (name >= 0) mark(opening[name + 1], "Purpose in brief");
+  mark(opening.find((b) => /^\s*Whereas\b/.test(read(b))), "Reasons given");
+  mark(opening.find((b) => /^\s*Be it enacted\b/.test(read(b))), "The legal text starts here");
+  mark(opening.find((b) => /^\s*(Be it )?Resolved\b/i.test(read(b))), "What it declares");
 }

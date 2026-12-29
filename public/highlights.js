@@ -30,7 +30,13 @@ export function render(root, text, annotations) {
     page = { text, blocks: blocks(text), marked: new Set() };
     page.nodes = page.blocks.map((block) => {
       const node = document.createElement("div");
-      node.className = [block.kind, block.hang && `hang-${block.hang}`].filter(Boolean).join(" ");
+      node.className = [block.kind, block.hang && `hang-${block.hang}`, block.rank, block.head && "headed",
+        block.contents && "contents", block.quoted && "quoted"].filter(Boolean).join(" ");
+      if (block.label) node.dataset.label = block.label; // drawn by the style sheet, so it is not part of the text
+      if ((block.rank || block.kind === "section") && !block.contents && !block.quoted) {
+        node.setAttribute("role", "heading");
+        node.setAttribute("aria-level", block.rank === "major" ? 2 : block.rank ? 3 : 4);
+      }
       if (block.level) node.style.setProperty("--level", block.level);
       fill(node, text, block, []);
       return node;
@@ -55,12 +61,17 @@ export function render(root, text, annotations) {
 
 function fill(node, text, block, newestFirst) {
   const inside = (n) => Math.max(block.start, Math.min(n, block.end));
-  const edges = [...new Set([block.start, block.end, ...block.joins.flat(),
+  const edges = [...new Set([block.start, block.end, ...block.joins.flat(), ...(block.head ?? []),
     ...newestFirst.flatMap((a) => [inside(a.start), inside(a.end)])])].sort((a, b) => a - b);
-  const parts = [];
+  const all = [];
+  const head = document.createElement("span");
+  head.className = "head";
   for (let i = 0; i < edges.length - 1; i++) {
     const [from, to] = [edges[i], edges[i + 1]];
     const slice = text.slice(from, to);
+    const inHead = block.head && from >= block.head[0] && to <= block.head[1];
+    if (inHead && !all.includes(head)) all.push(head);
+    const parts = inHead ? { push: (part) => head.append(part) } : all;
     if (block.joins.some(([start, end]) => from >= start && to <= end)) {
       const join = document.createElement("span");
       join.className = "join";
@@ -79,7 +90,7 @@ function fill(node, text, block, newestFirst) {
     mark.dataset.ids = covering.map((a) => a.id).join(" ");
     parts.push(mark);
   }
-  node.replaceChildren(...parts);
+  node.replaceChildren(...all);
 }
 
 export const marksFor = (root, id) => root.querySelectorAll(`mark[data-ids~="${id}"]`);
