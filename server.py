@@ -60,10 +60,14 @@ BILL_TYPES = {"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"}
 PAGE_SIZE = 50
 CACHE_SECONDS = 600
 CACHE_ENTRIES = 200
-MAX_BODY = 10_000_000
+MAX_BODY = 300_000  # bytes in one request
+MAX_OFFSET = 10_000_000  # longer than any bill
 MAX_SOURCES = 20  # per note
 MAX_COMMENT = 2000  # characters
-MAX_PUBLIC_NOTE = 20_000  # characters
+MAX_NOTE = 20_000  # characters
+MAX_HIGHLIGHT = 10_000  # characters; also in app.js
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+       "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 MAX_DETAILS = 500  # characters in a report
 REPORT_REASONS = {"abuse", "threat", "private", "false", "spam", "other"}  # app.js has their names
 SIGNUPS_PER_DAY = 5  # per network address, when public
@@ -447,11 +451,15 @@ def check_annotation(a, annotation_id):
             and isinstance(doc.get("title"), str)
             and text(a.get("version"), r"[\w-]{1,80}")
             and type(a.get("start")) is int and type(a.get("end")) is int
-            and 0 <= a["start"] < a["end"] <= MAX_BODY
+            and 0 <= a["start"] < a["end"] <= MAX_OFFSET
             and isinstance(a.get("quote"), str) and isinstance(a.get("note"), str)
             and a.get("color") in ("red", "blue")
             and text(a.get("createdAt"), r"\d{4}-\d\d-\d\dT[\d:.]+Z")):
         raise ApiError(400, "Invalid annotation.")
+    if len(a["note"]) > MAX_NOTE:
+        raise ApiError(400, f"Notes can have up to {MAX_NOTE:,} characters.", "wording")
+    if a["end"] - a["start"] > MAX_HIGHLIGHT:
+        raise ApiError(400, f"Highlights can have up to {MAX_HIGHLIGHT:,} characters.")
     a["status"] = "published" if a.get("status") == "published" else "draft"
     a["locked"] = a.get("locked") is True
     a["sources"] = check_sources(a.get("sources", []))
@@ -465,8 +473,6 @@ def check_annotation(a, annotation_id):
     elif a["status"] == "published":
         raise ApiError(400, "Open the document before making this note public.")
     if a["status"] == "published":
-        if len(a["note"]) > MAX_PUBLIC_NOTE:
-            raise ApiError(400, f"Public notes can have up to {MAX_PUBLIC_NOTE:,} characters.", "wording")
         check_wording(a["note"], *(s["title"] for s in a["sources"]), links=[s["url"] for s in a["sources"]])
     return a
 
@@ -520,6 +526,8 @@ def check_account(data, signup):
     username, password = (data.get(k) if isinstance(data, dict) else None for k in ("username", "password"))
     if not isinstance(username, str) or not isinstance(password, str) or len(password) > 200:
         raise ApiError(400, "Enter a username and password.")
+    if not signup and len(username) > 30:
+        raise ApiError(403, "Wrong username or password.")
     if signup:
         if not re.fullmatch(r"[A-Za-z0-9_-]{3,30}", username):
             raise ApiError(400, "Usernames need 3 to 30 letters, numbers, hyphens or underscores.")
@@ -535,7 +543,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         if not url.path.startswith("/api/"):
-            return super().do_GET()
+            return self.send_error(404) if "%00" in self.path else super().do_GET()
         self.answer(self.api_get, url)
 
     def do_PUT(self):
@@ -801,7 +809,11 @@ class Handler(SimpleHTTPRequestHandler):
     def read_json(self):
         length = self.headers.get("Content-Length", "")
         if not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAX_BODY:
-            raise ApiError(413, "The request is too large or has no length.")
+            # Read a somewhat larger one without keeping it, because browsers only see the answer after sending it all.
+            left = int(length) if re.fullmatch(r"[0-9]{1,7}", length) else 0
+            while left > 0 and (part := self.rfile.read(min(left, 65536))):
+                left -= len(part)
+            raise ApiError(413, "This is too long to save.", "wording")
         try:
             data = json.loads(self.rfile.read(int(length)))
             # Databases cannot store these: half of an emoji, or a NUL character.
@@ -829,6 +841,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        if is_public():
+            self.send_header("Strict-Transport-Security", "max-age=15552000")
         super().end_headers()
 
 

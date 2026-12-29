@@ -2,6 +2,7 @@ import * as store from "./store.js";
 import { blocksOf, foldAll, hasFolds, marksFor, render, selectionOffsets, toggleFold, unfoldHighlight } from "./highlights.js";
 
 const $ = (id) => document.getElementById(id);
+const MAX_HIGHLIGHT = 10_000; // characters; also in server.py
 const LAST_KEY = "congress-reader:last";
 const TYPE_LABELS = {
   hr: "H.R.", s: "S.", hjres: "H.J.Res.", sjres: "S.J.Res.",
@@ -412,6 +413,7 @@ function highlightSelection(color) {
   if (!me) return openLogin();
   const { congress, type, number, title, version } = state.doc;
   const { start, end, quote } = found;
+  if (end - start > MAX_HIGHLIGHT) return alert(`Highlights can have up to ${MAX_HIGHLIGHT.toLocaleString()} characters. Select a shorter passage.`);
   const annotation = store.add({ doc: { congress, type, number, title }, version, start, end, quote, color });
   getSelection().removeAllRanges();
   $("toolbar").hidden = true;

@@ -48,6 +48,8 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - Notes are private until their author makes them public. Public notes never name the author; they show
   only the author's trust score: votes for minus votes against, totalled separately for left (blue),
   moderate (purple) and conservative (red) voters. Upvotes and downvotes on notes are those votes.
+- Limits: 20,000 characters per note, 10,000 per highlight, 2,000 notes per account. Notes can only be added to bills whose
+  text this server has downloaded itself.
 - A note needs at least one source (a web link) before it can be public. The server checks that it is a link,
   not that the page supports the note. Notes that were public before this rule stay, marked as having no source.
 - A public note says "Edited" with the time once its words or sources change, even if it was private in between.

@@ -169,6 +169,7 @@ CREATE INDEX IF NOT EXISTS votes_voter ON votes (voter_id);
 """
 
 DAY = 86400
+NOTES_PER_ACCOUNT = 2000
 COMMENTS_PER_WINDOW = 20  # per person
 COMMENT_WINDOW = 600  # seconds
 REPORTS_PER_DAY = 30  # per person
@@ -531,6 +532,22 @@ def public_annotations(version_id, viewer_id):
                  "reported": r["id"] in reported} for r in rows]
 
 
+def _check_new(c, a, user_id):
+    # Only texts that this server downloaded itself count, so nobody can make up bills.
+    if not c.execute("""SELECT 1 FROM bill_versions v JOIN bills b ON b.id = v.bill_id
+                        WHERE v.id = :version AND v.text IS NOT NULL
+                            AND b.congress = :congress AND b.type = :type AND b.number = :number""",
+                     {"version": a["version"], **_bill(a["doc"]["congress"], a["doc"]["type"], a["doc"]["number"])}).fetchone():
+        raise Refused("Open this bill before adding notes to it.")
+    # Votes and strikes outlive a note, so a new note must not take over the id of one that had them.
+    if c.execute("""SELECT 1 FROM votes WHERE annotation_id = :id
+                    UNION ALL SELECT 1 FROM strikes WHERE annotation_id = :id LIMIT 1""", {"id": a["id"]}).fetchone():
+        raise Refused("This note was deleted. Make a new highlight instead.")
+    if c.execute("SELECT count(*) AS n FROM annotations WHERE user_id = :user",
+                 {"user": user_id}).fetchone()["n"] >= NOTES_PER_ACCOUNT:
+        raise Refused(f"An account can have up to {NOTES_PER_ACCOUNT:,} notes. Delete some first.")
+
+
 def save_annotation(a, user_id):
     """Creates the annotation, or updates what its author may change.
 
@@ -541,23 +558,17 @@ def save_annotation(a, user_id):
     Raises Refused for a public note without a source. Notes published before sources were
     required stay public, but their words cannot change until they have one.
     """
-    bill = _bill(a["doc"]["congress"], a["doc"]["type"], a["doc"]["number"])
     time_now = now()
     with connect() as c:
+        saved = c.execute("SELECT user_id, status, note, sources FROM annotations WHERE id = :id", {"id": a["id"]}).fetchone()
+        if not saved:
+            _check_new(c, a, user_id)
         if a["status"] == "published":
-            saved = c.execute("SELECT user_id, status, note, sources FROM annotations WHERE id = :id",
-                              {"id": a["id"]}).fetchone()
             if not (saved and saved["user_id"] == user_id and saved["status"] == "published"
                     and saved["sources"] == json.dumps(a["sources"]) and saved["note"] == a["note"]):
                 _check_active(c, user_id)
                 if not a["sources"]:
                     raise Refused("Public notes need at least one source.")
-        # Notes imported from a browser can refer to a bill the server has not seen yet.
-        c.execute("""INSERT INTO bills (congress, type, number, title, updated_at)
-                     VALUES (:congress, :type, :number, :title, :now) ON CONFLICT DO NOTHING""",
-                  {**bill, "title": a["doc"]["title"], "now": now()})
-        c.execute("INSERT INTO bill_versions (id, bill_id) VALUES (:id, :bill_id) ON CONFLICT DO NOTHING",
-                  {"id": a["version"], "bill_id": _bill_id(c, bill["congress"], bill["type"], bill["number"])})
         row = c.execute("""
             INSERT INTO annotations (id, user_id, status, version_id, start_offset, end_offset, quote, color, note,
                                      sources, locked, published_at, created_at, updated_at)

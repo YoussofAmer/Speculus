@@ -107,14 +107,15 @@ async function flush() {
 function refuseWords(id, message) {
   const item = items.find((a) => a.id === id);
   if (!item) return;
-  const wasPublic = savedStatus.get(id) === "published";
-  problems.set(id, wasPublic ? `Not saved. ${message} Readers still see the last version.` : `Still private. ${message}`);
-  if (!wasPublic) {
+  const publishing = item.status === "published" && savedStatus.get(id) !== "published";
+  problems.set(id, publishing ? `Still private. ${message}`
+    : `Not saved. ${message}${savedStatus.get(id) === "published" ? " Readers still see the last version." : ""}`);
+  if (publishing) {
     item.status = "draft";
     unsaved.add(id); // the private note itself is fine
     schedule(SAVE_DELAY);
   }
-  problemListener(item, !wasPublic);
+  problemListener(item, publishing);
 }
 
 /** Reads everything from the server, keeping local changes that are not saved yet. */
