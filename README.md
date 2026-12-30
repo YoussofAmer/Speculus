@@ -42,6 +42,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `public/style.css`: colours are variables at the top; the frame is dark and the reading panel is light unless the visitor switches it
 - `public/paper.js`: draws the torn paper behind the reading panel
 - `public/theme.js`: the reading panel's light or dark switch
+- `public/panels.js`: the handles that resize the side panels
 - `public/icon.svg`: the browser tab icon
 - `public/robots.txt`: what search engines may crawl
 

@@ -1266,6 +1266,7 @@ $("version").addEventListener("change", (e) => openDocument(state.doc, e.target.
 document.addEventListener("selectionchange", placeToolbar);
 $("doc-scroll").addEventListener("scroll", placeToolbar);
 addEventListener("resize", placeToolbar);
+new ResizeObserver(placeToolbar).observe($("doc-scroll")); // the panels can be resized too
 $("toolbar").addEventListener("pointerdown", (e) => e.preventDefault()); // keep the selection
 $("toolbar").addEventListener("mousedown", (e) => e.preventDefault());
 $("toolbar").addEventListener("click", (e) => {
