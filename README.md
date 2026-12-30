@@ -33,6 +33,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `auth.py`: password hashing, session tokens and login throttling
 - `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`, `comments`, `notifications`, `reports`, `strikes`, `suspensions`) and every query
 - `profanity.py`: the swear word and slur filter; edit its lists to tune it (they contain offensive words)
+- `load_notable_bills.py`: saves the text of well-known bills and recent laws, so that they open fast and are in the sitemap
 - `make_moderator.py`: gives an account the moderator role, or takes it away
 - `public/app.js`: the three panels and their events
 - `public/highlights.js`: selections, character offsets and `<mark>` rendering
