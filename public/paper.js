@@ -1,12 +1,23 @@
 // Draws the reading panel's background: a creased sheet of paper with torn edges, on top of a second one.
-// It is drawn to fit the panel, so the tears never stretch. The light and dark sheets have the same shape.
+// It is made of square pixels in a few flat colours, mixed by dithering. It is drawn to fit the panel, so the
+// tears never stretch. The light and dark sheets have the same shape.
 const reader = document.querySelector(".reader");
 const root = document.documentElement;
-const SCALE = 2; // creases are soft, so they are worked out at half size, which is four times as fast
-const LOOKS = {
-  light: { paper: [249, 246, 238], under: "rgb(60 50 35 / .13)", back: "#e9e5da", creases: 17, grain: 9, shadow: .6, fibres: [[10, "rgb(255 255 255 / .3)"], [5, "rgb(255 255 255 / .9)"]] },
-  dark: { paper: [33, 30, 28], under: "rgb(0 0 0 / .3)", back: "#2a2725", creases: 7, grain: 6, shadow: .85, fibres: [[9, "rgb(255 245 235 / .05)"], [4, "rgb(255 245 235 / .16)"]] },
+const CELL = 3; // the size of one square, in CSS pixels
+const LOOKS = { // dark to light: frame, second sheet in shadow, second sheet, crease, paper, bare fibres
+  light: { frame: [10, 10, 10], shadow: [92, 85, 72], under: [201, 193, 174], crease: [234, 228, 213], paper: [249, 246, 238], fibre: [255, 255, 255] },
+  dark: { frame: [10, 10, 10], shadow: [20, 18, 17], under: [58, 53, 49], crease: [41, 37, 34], paper: [33, 30, 28], fibre: [104, 96, 88] },
 };
+
+/** The 8 by 8 ordered dithering pattern, as thresholds between 0 and 1. */
+const BAYER = (() => {
+  let m = [[0]];
+  while (m.length < 8) {
+    const n = m.length;
+    m = Array.from({ length: n * 2 }, (_, y) => Array.from({ length: n * 2 }, (_, x) => 4 * m[y % n][x % n] + [[0, 2], [3, 1]][y < n ? 0 : 1][x < n ? 0 : 1]));
+  }
+  return m.map((row) => row.map((v) => (v + .5) / 64));
+})();
 
 /** Random numbers from 0 to 1 that are the same every time. */
 function randomFrom(seed) {
@@ -31,108 +42,85 @@ function newCanvas(width, height) {
   return Object.assign(document.createElement("canvas"), { width, height });
 }
 
-function creasedPaper(random, width, height, small, look) {
-  const w = Math.ceil(width / SCALE), h = Math.ceil(height / SCALE);
-  const shade = new Float32Array(w * h);
-  const count = Math.round(16 + width * height / 22000);
-  for (let n = 0; n < count; n++) { // each crease is darker or lighter on one side and fades away from its line
+/** How far each cell is inside a torn outline, in pixels; negative is outside. */
+function tornField(random, w, h, cell, inset, sway, rips = []) {
+  const depths = {};
+  for (const side of ["top", "right", "bottom", "left"]) {
+    const large = curve(random), medium = curve(random), fine = curve(random);
+    const n = side === "top" || side === "bottom" ? w : h;
+    depths[side] = Float32Array.from({ length: n }, (_, i) => {
+      const t = i * cell;
+      let depth = inset + sway * (large(t / 95) + .5 * medium(t / 24)) + 2.4 * fine(t / 5);
+      for (const [where, centre, half, deep] of rips) {
+        const from = Math.abs(t - centre * n * cell) / half;
+        if (where === side && from < 1) depth += deep * (1 - from * from) + 5 * (1 - from) * medium(t / 9);
+      }
+      return Math.max(1, depth);
+    });
+  }
+  const field = new Float32Array(w * h);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+    field[i] = Math.min((y + .5) * cell - depths.top[x], (h - y - .5) * cell - depths.bottom[x], (x + .5) * cell - depths.left[y], (w - x - .5) * cell - depths.right[y]);
+  }
+  return field;
+}
+
+/** How much creases lighten or darken each cell. Each is shaded on one side and fades away from its line. */
+function creases(random, w, h, cell, small) {
+  const shade = new Float32Array(w * h), count = Math.round(16 + w * h * cell * cell / 22000);
+  for (let n = 0; n < count; n++) {
     const place = random(); // mostly near the edges
     const cx = (place < .35 ? random() * .25 : place < .7 ? 1 - random() * .25 : random()) * w;
     const cy = (place < .7 ? random() : random() < .4 ? random() * .15 : 1 - random() * .3) * h;
     const angle = (random() - .5) * 2.2, nx = -Math.sin(angle), ny = Math.cos(angle);
-    const length = (60 + random() * 190) * small / SCALE, wide = (18 + random() * 60) / SCALE;
-    const strength = (random() < .62 ? -1 : .7) * (.35 + random() * .65);
-    const reach = length + wide * 3;
-    for (let y = Math.max(0, Math.floor(cy - reach)); y < Math.min(h, cy + reach); y++) {
-      for (let x = Math.max(0, Math.floor(cx - reach)); x < Math.min(w, cx + reach); x++) {
-        const dx = x - cx, dy = y - cy, along = (dx * ny - dy * nx) / length;
-        if (along <= -1 || along >= 1) continue;
-        const d = dx * nx + dy * ny + Math.sin(along * 4 + n) * 5 / SCALE;
-        if (d > wide * 4 || d < -10) continue; // too faint to see
-        shade[y * w + x] += strength * (1 - along * along) * (d > 0 ? Math.exp(-d / wide) : -.45 * Math.exp(d * SCALE / 5));
-      }
+    const length = (60 + random() * 190) * small / cell, wide = (18 + random() * 60) / cell;
+    const strength = (random() < .62 ? -1 : .7) * (.35 + random() * .65), reach = length + wide * 3;
+    for (let y = Math.max(0, Math.floor(cy - reach)); y < Math.min(h, cy + reach); y++) for (let x = Math.max(0, Math.floor(cx - reach)); x < Math.min(w, cx + reach); x++) {
+      const dx = x - cx, dy = y - cy, along = (dx * ny - dy * nx) / length;
+      if (along <= -1 || along >= 1) continue;
+      const d = dx * nx + dy * ny;
+      if (d > wide * 4 || d < 0) continue;
+      shade[y * w + x] += strength * (1 - along * along) * Math.exp(-d / wide);
     }
   }
-  const canvas = newCanvas(w, h), c = canvas.getContext("2d"), image = c.createImageData(w, h);
-  for (let y = 0, i = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, i++) {
-      const edge = .3 + .7 * Math.min(1, Math.abs(x / w * 2 - 1) ** 3 + (y / h * 2 - 1) ** 4); // calm where people read
-      const v = Math.max(-1.15, Math.min(.6, shade[i])) * edge * look.creases;
-      for (let k = 0; k < 3; k++) image.data[i * 4 + k] = look.paper[k] + v;
-      image.data[i * 4 + 3] = 255;
-    }
-  }
-  c.putImageData(image, 0, 0);
-  return canvas;
-}
-
-/** A small tile of black and white specks. */
-function grainTile(random, amount) {
-  const tile = newCanvas(160, 160), c = tile.getContext("2d"), image = c.createImageData(160, 160);
-  for (let i = 0; i < image.data.length; i += 4) {
-    image.data.fill(random() < .5 ? 0 : 255, i, i + 3);
-    image.data[i + 3] = random() * amount;
-  }
-  c.putImageData(image, 0, 0);
-  return tile;
-}
-
-/** A torn outline. Each rip is where a piece is missing: [side, centre from 0 to 1, half its width, depth]. */
-function tornOutline(random, width, height, inset, sway, rips = []) {
-  const points = [];
-  for (const side of ["top", "right", "bottom", "left"]) {
-    const large = curve(random), medium = curve(random), fine = curve(random);
-    const length = side === "top" || side === "bottom" ? width : height;
-    const edge = [];
-    for (let t = inset; t <= length - inset; t += 1.5) {
-      let depth = inset + sway * (large(t / 95) + .5 * medium(t / 24)) + 1.6 * fine(t / 3.2);
-      for (const [where, centre, half, deep] of rips) {
-        const from = Math.abs(t - centre * length) / half;
-        if (where === side && from < 1) depth += deep * (1 - from * from) + 5 * (1 - from) * medium(t / 9);
-      }
-      depth = Math.max(1, depth);
-      edge.push(side === "top" ? [t, depth] : side === "bottom" ? [t, height - depth] : side === "left" ? [depth, t] : [width - depth, t]);
-    }
-    points.push(...(side === "bottom" || side === "left" ? edge.reverse() : edge));
-  }
-  const path = new Path2D();
-  for (const [x, y] of points) path.lineTo(x, y);
-  path.closePath();
-  return path;
+  return shade;
 }
 
 function drawPaper(canvas, width, height, look) {
   const ratio = Math.min(devicePixelRatio || 1, 2);
+  const size = Math.max(1, Math.round(CELL * ratio)), cell = size / ratio; // whole screen pixels keep the squares even
+  const w = Math.ceil(width / cell), h = Math.ceil(height / cell);
+  const random = randomFrom(11), small = width < 600 ? .6 : 1;
+  const shade = creases(random, w, h, cell, small);
+  const back = tornField(random, w, h, cell, 9 * small, 5 * small);
+  // Each rip is where a piece is missing: [side, centre from 0 to 1, half its width, depth].
+  const front = tornField(random, w, h, cell, 13 * small, 6 * small, [
+    ["top", .9, 120, 20], ["left", .43, 60, 16], ["right", .7, 80, 12], ["bottom", .8, 170, 24], ["bottom", .12, 80, 13],
+  ].map(([side, centre, half, deep]) => [side, centre, half * small, deep * small]));
+
+  const squares = newCanvas(w, h), sc = squares.getContext("2d"), image = sc.createImageData(w, h);
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
+      const threshold = BAYER[y & 7][x & 7], inside = front[i];
+      let colour = look.frame;
+      if (inside > 0) {
+        const calm = .25 + .75 * Math.min(1, Math.abs(x / w * 2 - 1) ** 3 + (y / h * 2 - 1) ** 4); // fewer dots where people read
+        if ((1 - inside / (13 * small)) * .95 > threshold) colour = look.fibre;
+        else colour = -shade[i] * calm * .62 - .05 > threshold ? look.crease : look.paper;
+      } else if (back[i] > 0) {
+        colour = (1 + inside / (15 * small)) * .9 > threshold ? look.shadow : look.under; // the top sheet's shadow
+      }
+      image.data.set(colour, i * 4);
+      image.data[i * 4 + 3] = 255;
+    }
+  }
+  sc.putImageData(image, 0, 0);
+
   canvas.width = width * ratio;
   canvas.height = height * ratio;
-  const c = canvas.getContext("2d"), random = randomFrom(11), small = width < 600 ? .6 : 1;
-  c.scale(ratio, ratio);
-  c.lineJoin = "round";
-  const paper = creasedPaper(random, width, height, small, look);
-  const grain = c.createPattern(grainTile(random, look.grain), "repeat");
-  const sheet = (path, tint) => {
-    c.save(); // the shadow on whatever is below
-    Object.assign(c, { shadowColor: `rgb(0 0 0 / ${look.shadow})`, shadowBlur: 11 * ratio, shadowOffsetX: ratio, shadowOffsetY: 4 * ratio, fillStyle: look.back });
-    c.fill(path);
-    c.restore();
-    c.save();
-    c.clip(path);
-    c.drawImage(paper, 0, 0, width, height);
-    for (const fill of [grain, tint]) {
-      if (!fill) continue;
-      c.fillStyle = fill;
-      c.fillRect(0, 0, width, height);
-    }
-    for (const [lineWidth, strokeStyle] of look.fibres) { // the bare fibres along a tear
-      Object.assign(c, { lineWidth, strokeStyle });
-      c.stroke(path);
-    }
-    c.restore();
-  };
-  sheet(tornOutline(random, width, height, 9 * small, 5 * small), look.under);
-  sheet(tornOutline(random, width, height, 12 * small, 6 * small, [
-    ["top", .9, 120, 20], ["left", .43, 60, 16], ["right", .7, 80, 12], ["bottom", .8, 170, 24], ["bottom", .12, 80, 13],
-  ].map(([side, centre, half, deep]) => [side, centre, half * small, deep * small])));
+  const c = canvas.getContext("2d");
+  c.imageSmoothingEnabled = false;
+  c.drawImage(squares, 0, 0, w * size, h * size);
 }
 
 // One canvas for each look, so that style.css can fade between them. Each is drawn when it is first needed.
