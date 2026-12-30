@@ -83,6 +83,10 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   in the database. It covers every Congress since 1993 and also accepts numbers such as "HR 3684". Half-typed words
   are finished from `title_words.txt`, a list of words common in bill titles; `make_title_words.py` rebuilds it.
   A law whose bill was first published under another name can be missed until someone opens or lists that bill.
+- Every bill has its own address, such as `/bill/119/hr/1`, with `?version=` for an older text. The server fills
+  `index.html` with that bill's title and text, so search engines can read it without `/api/`; `app.js` takes over from there.
+  `/sitemap.xml` lists the bills whose newest text is saved. If the site moves, change its address in `SITE`
+  (`server.py`), `index.html` and `robots.txt`.
 - Category counts only cover documents already loaded.
 - Until a bill is opened, its category is a guess from the words in its title or its committee, so some are wrong.
 - Without `PUBLIC=1` the server listens on localhost only.

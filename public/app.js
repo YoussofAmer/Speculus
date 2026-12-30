@@ -4,7 +4,8 @@ import { blocksOf, foldAll, hasFolds, marksFor, render, selectionOffsets, toggle
 const $ = (id) => document.getElementById(id);
 const MAX_HIGHLIGHT = 10_000; // characters; also in server.py
 const LAST_KEY = "congress-reader:last";
-const TYPE_LABELS = {
+const HOME_TITLE = "Speculus: read, annotate and discuss US bills"; // also in index.html
+const TYPE_LABELS = { // also in server.py
   hr: "H.R.", s: "S.", hjres: "H.J.Res.", sjres: "S.J.Res.",
   hconres: "H.Con.Res.", sconres: "S.Con.Res.", hres: "H.Res.", sres: "S.Res.",
 };
@@ -267,27 +268,68 @@ function markOpenBill() {
 
 // ---------- Middle: reader ----------
 
-async function openDocument(bill, version, focusId) {
-  const request = ++docRequest;
-  state.doc = null;
-  state.sources = null;
+/** Empties the reader. Requests for the document that was open are ignored from now on. */
+function clearReader() {
+  docRequest++;
+  state.doc = state.sources = state.openKey = state.activeId = null;
   hideExpert();
   $("studies").hidden = $("experts").hidden = $("doc-stage").hidden = true;
+  $("toolbar").hidden = $("doc-header").hidden = true;
+  $("doc-text").replaceChildren();
+  $("doc-text").classList.remove("raw");
+  $("doc-status").textContent = "";
+}
+
+/** The bill that the address names, such as /bill/119/hr/1, or null on the home page. */
+function billInAddress() {
+  const [, congress, type, number] = /^\/bill\/(\d+)\/([a-z]+)\/(\d+)\/?$/.exec(location.pathname) ?? [];
+  return congress ? { congress, type, number, version: new URLSearchParams(location.search).get("version") } : null;
+}
+
+/** The document that the server put in the page, or null if there is none or something changed its text. */
+function documentInPage() {
+  if (!$("doc-data")) return null;
+  const { textLength, ...doc } = JSON.parse($("doc-data").textContent);
+  const text = $("doc-text").textContent;
+  return text.length === textLength ? { ...doc, text: text || null } : null;
+}
+
+function showHome() {
+  clearReader();
+  $("welcome").hidden = false;
+  document.title = HOME_TITLE;
+  markOpenBill();
+  renderAnnotations();
+}
+
+/** Opens what the address names, after Back or Forward or when the page loads. */
+function followAddress(ready) {
+  const bill = billInAddress();
+  if (bill) openDocument(bill, bill.version, null, { ready, fromAddress: true });
+  else showHome();
+}
+
+async function openDocument(bill, version, focusId, { ready, fromAddress } = {}) {
+  clearReader();
+  const request = docRequest;
+  const query = version ? `?${new URLSearchParams({ version })}` : "";
+  const address = `/bill/${docKey(bill)}`;
+  if (!fromAddress && location.pathname + location.search !== address + query) history.pushState(null, "", address + query);
+  document.title = `${label(bill)} | Speculus`;
   $("welcome").hidden = true;
   state.openKey = docKey(bill);
   state.activeId = focusId ?? null;
   markOpenBill();
   showPane("reader");
-  $("toolbar").hidden = true;
-  $("doc-header").hidden = true;
-  $("doc-text").replaceChildren();
   $("doc-status").textContent = `Loading ${label(bill)}…`;
   renderAnnotations();
   try {
-    const query = version ? `?${new URLSearchParams({ version })}` : "";
-    const doc = await getJson(`/api/document/${docKey(bill)}${query}`);
+    const doc = ready ?? await getJson(`/api/document/${docKey(bill)}${query}`);
     if (request !== docRequest) return;
     state.doc = doc;
+    document.title = doc.pageTitle;
+    // The newest text needs no version in its address.
+    if (version && doc.version === doc.versions[0]?.id) history.replaceState(null, "", address);
     try { localStorage.setItem(LAST_KEY, JSON.stringify({ congress: doc.congress, type: doc.type, number: doc.number, version: doc.version })); } catch {}
     showDocument();
     if (focusId) revealHighlight(focusId);
@@ -1302,3 +1344,5 @@ $("browse").addEventListener("click", () => {
   $("search").focus();
 });
 showPane("reader");
+addEventListener("popstate", () => followAddress());
+if (billInAddress()) followAddress(documentInPage());

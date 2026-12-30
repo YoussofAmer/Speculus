@@ -195,6 +195,7 @@ h1 {
   font: 13pt/2 Arial, "Liberation Sans", Helvetica, sans-serif;
   overflow-wrap: break-word;
 }
+#doc-text.raw { white-space: pre-wrap; } /* as the server sent it, before layout.js */
 /* Blocks come from layout.js. The source's own line breaks and indents collapse. */
 #doc-text .para { margin: 0 0 .4em calc(var(--level, 0) * 1.4em); }
 #doc-text .hang-first { text-indent: 1.4em; }

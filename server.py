@@ -2,6 +2,8 @@
 
 Needs only the Python standard library, plus psycopg when DATABASE_URL is set.
 
+GET /bill/119/hr/1                                  -> index.html with that bill in it, for links and search engines
+GET /sitemap.xml                                    -> the bills that search engines should look at
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
 GET /api/bills?congress=119&type=hr&status=law      -> the same, but only saved bills with that status
 GET /api/search?q=clean+air&type=hr&status=law      -> bills from every Congress, by name or number
@@ -59,7 +61,10 @@ MAX_COMPLETIONS = 5
 MAX_STATUS_CHECKS = 24  # bills looked up at Congress.gov for one list by status
 STATUS_WAIT = 4  # seconds that such a list waits for them; later answers are saved for the next time
 SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "that", "the", "to", "with"}
-BILL_TYPES = {"hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"}
+BILL_TYPES = {"hr": "H.R.", "s": "S.", "hjres": "H.J.Res.", "sjres": "S.J.Res.",
+              "hconres": "H.Con.Res.", "sconres": "S.Con.Res.", "hres": "H.Res.", "sres": "S.Res."}  # also in app.js
+SITE = "https://speculus.onrender.com"  # also in index.html and robots.txt
+MAX_SITEMAP = 50_000  # the most that search engines accept in one file
 PAGE_SIZE = 50
 CACHE_SECONDS = 600
 CACHE_ENTRIES = 200
@@ -443,11 +448,71 @@ def get_document(congress, bill_type, number, wanted):
     return {
         "congress": congress, "type": bill_type, "number": number,
         "title": title,
+        "pageTitle": f"{bill_name(congress, bill_type, number)}: {title} | Speculus",
         "versions": [{k: v[k] for k in ("id", "name", "date")} for v in versions],
         "version": current and current["id"],
         "sourceUrl": current and current["url"],
         "text": text,
     }
+
+
+def bill_name(congress, bill_type, number):
+    """Such as "H.R. 1 (119th Congress)"."""
+    n = int(congress)
+    ending = "th" if n % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{BILL_TYPES[bill_type]} {number} ({n}{ending} Congress)"
+
+
+def fill_page(changes):
+    """index.html with some of its parts replaced. Each must be there, so that a change to the page cannot go unnoticed."""
+    page = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
+    for pattern, new in changes:
+        page, found = re.subn(pattern, lambda _: new, page, count=1)
+        if not found:
+            raise RuntimeError(f"index.html has no {pattern}")
+    return page
+
+
+def bill_page(doc):
+    """The page with a bill already in it. app.js reads the text back, so it must keep every character."""
+    name = bill_name(doc["congress"], doc["type"], doc["number"])
+    title, address = html.escape(doc["pageTitle"]), f"{SITE}/bill/{doc['congress']}/{doc['type']}/{doc['number']}"
+    status = db.saved_statuses([doc]).get((int(doc["congress"]), doc["type"], int(doc["number"])))
+    latest = f" Status: {status['text']}" if status and status["text"] else ""
+    about = html.escape(f"Read, annotate and discuss the text of {name}, {doc['title'].rstrip('.')}.{latest}")
+    text = doc["text"] or ""
+    # The text is only sent once. Its length in UTF-16 units tells app.js whether it arrived unchanged.
+    data = json.dumps({**doc, "text": None, "textLength": len(text.encode("utf-16-le", "surrogatepass")) // 2})
+    # A bare carriage return would become a line break.
+    body = html.escape(text, quote=False).replace("\r", "&#13;")
+    return fill_page([
+        (r"<title>[^<]*</title>", f"<title>{title}</title>"),
+        (r'<meta name="description" content="[^"]*">', f'<meta name="description" content="{about}">'),
+        (r'<link rel="canonical" href="[^"]*">', f'<link rel="canonical" href="{address}">'),
+        (r'<meta property="og:type" content="[^"]*">', '<meta property="og:type" content="article">'),
+        (r'<meta property="og:title" content="[^"]*">', f'<meta property="og:title" content="{title}">'),
+        (r'<meta property="og:description" content="[^"]*">', f'<meta property="og:description" content="{about}">'),
+        (r'<meta property="og:url" content="[^"]*">', f'<meta property="og:url" content="{address}">'),
+        (r'<section id="welcome">', '<section id="welcome" hidden>'),
+        (r'<header id="doc-header" hidden>', '<header id="doc-header">'),
+        (r'<span id="doc-label"></span>', f'<span id="doc-label">{html.escape(name)}</span>'),
+        (r'(?<=id="doc-title">)(?=</)', html.escape(doc["title"])),
+        # Browsers do not run this kind of script, so the CSP allows it. "<" could end it early.
+        (r"</body>", '<script type="application/json" id="doc-data">' + data.replace("<", "\\u003c") + "</script>\n</body>"),
+        (r'<div id="doc-text"></div>', f'<div id="doc-text" class="raw">{body}</div>'),
+    ])
+
+
+def missing_page():
+    """For a bill that cannot be shown. app.js tries once more and says what is wrong."""
+    return fill_page([(r'<link rel="canonical" href="[^"]*">', '<meta name="robots" content="noindex">'),
+                      (r'<section id="welcome">', '<section id="welcome" hidden>')])
+
+
+def sitemap():
+    pages = ["/"] + [f"/bill/{c}/{t}/{n}" for c, t, n in db.readable_bills(MAX_SITEMAP - 1)]
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + "".join(f"<url><loc>{SITE}{page}</loc></url>\n" for page in pages) + "</urlset>\n")
 
 
 def download_report(citation):
@@ -602,9 +667,36 @@ class Handler(SimpleHTTPRequestHandler):
     timeout = 60  # drop connections that stall
     def do_GET(self):
         url = urlsplit(self.path)
-        if not url.path.startswith("/api/"):
-            return self.send_error(404) if "%00" in self.path else super().do_GET()
-        self.answer(self.api_get, url)
+        if url.path.startswith("/api/"):
+            return self.answer(self.api_get, url)
+        if not self.send_page(url):
+            self.send_error(404) if "%00" in self.path else super().do_GET()
+
+    def do_HEAD(self):
+        if not self.send_page(urlsplit(self.path)):
+            self.send_error(404) if "%00" in self.path else super().do_HEAD()
+
+    def send_page(self, url):
+        """Answers the addresses that are not files in public/. Returns False for all others."""
+        self.new_cookies = []
+        bill = re.fullmatch(r"/bill/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})/?", url.path)
+        if url.path != "/sitemap.xml" and not (bill and bill[2] in BILL_TYPES):
+            return False
+        kind = "text/html" if bill else "application/xml"
+        try:
+            self.limit("lookup")
+            if bill:
+                version = parse_qs(url.query).get("version", [None])[0]
+                status, page = 200, bill_page(get_document(str(int(bill[1])), bill[2], str(int(bill[3])), version))
+            else:
+                status, page = 200, sitemap()
+        except (ApiError, *db.Errors) as error:
+            status = error.status if isinstance(error, ApiError) else 500
+            if status == 500:
+                self.log_error("Database error: %s", error)
+            page, kind = missing_page(), "text/html"
+        self.send_body(status, page.encode("utf-8", "replace"), kind)
+        return True
 
     def do_PUT(self):
         self.answer(self.api_write, urlsplit(self.path))
@@ -915,7 +1007,9 @@ class Handler(SimpleHTTPRequestHandler):
             raise ApiError(400, "The request is not valid JSON.")
 
     def send_json(self, status, data):
-        body = json.dumps(data).encode()
+        self.send_body(status, json.dumps(data).encode(), "application/json")
+
+    def send_body(self, status, body, kind):
         compress = len(body) > 1000 and "gzip" in self.headers.get("Accept-Encoding", "")
         if compress:
             body = gzip.compress(body, 5)
@@ -923,12 +1017,13 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Vary", "Accept-Encoding")
         if compress:
             self.send_header("Content-Encoding", "gzip")
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         for cookie in self.new_cookies:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-cache")

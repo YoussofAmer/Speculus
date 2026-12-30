@@ -564,6 +564,16 @@ def saved_document(congress, bill_type, number, wanted=None):
     return None
 
 
+def readable_bills(limit):
+    """(congress, type, number) of the bills whose newest text is saved, newest action first."""
+    with connect() as c:
+        rows = c.execute("""SELECT b.congress, b.type, b.number FROM bills b JOIN bill_versions v ON v.bill_id = b.id
+                            WHERE v.sort_order = 0 AND v.text IS NOT NULL
+                            ORDER BY COALESCE(b.latest_action_date, '') DESC, b.id LIMIT :limit""",
+                         {"limit": limit}).fetchall()
+    return [(r["congress"], r["type"], r["number"]) for r in rows]
+
+
 def get_text(version_id):
     with connect() as c:
         row = c.execute("SELECT text FROM bill_versions WHERE id = :id", {"id": version_id}).fetchone()
