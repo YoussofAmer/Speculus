@@ -1,0 +1,3 @@
+# /api/ is data for the page itself; crawling it would use up the Congress.gov request limit.
+User-agent: *
+Disallow: /api/
