@@ -342,7 +342,7 @@ function showStudies({ cited, about, failed }) {
       : "No linked studies were found in a committee report. These official sources are about the bill." }),
     ...(cited.length ? [group("Cited in the committee's report", cited)] : []),
     ...(about.length ? [group("Written about this bill", about)] : []));
-  $("studies").open = count > 0 && innerWidth > 960;
+  $("studies").open = false; // starts minimized on every bill
   $("studies").hidden = false;
 }
 
