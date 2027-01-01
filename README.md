@@ -30,7 +30,7 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
 - `bill_status.py`: works out how far a bill got (introduced, passed, vetoed...) for the coloured tags
 - `sources.py`: reads committee reports for the studies they cite and how they explain each section of a bill
 - `title_words.txt`: words and word pairs common in bill titles, used for search suggestions; `make_title_words.py` rebuilds it
-- `auth.py`: password hashing, session tokens and login throttling
+- `auth.py`: password hashing, session tokens, recovery codes and login throttling
 - `db.py`: the tables (`users`, `sessions`, `bills`, `bill_versions`, `annotations`, `votes`, `comments`, `notifications`, `reports`, `strikes`, `suspensions`) and every query
 - `profanity.py`: the swear word and slur filter; edit its lists to tune it (they contain offensive words)
 - `load_notable_bills.py`: saves the text of well-known bills and recent laws, so that they open fast and are in the sitemap
@@ -80,7 +80,10 @@ Free Render sites sleep after 15 minutes without visitors and take up to a minut
   publish, comment, vote or report. Someone can still get around it by making another account.
 - The inbox lists comments and upvotes on your notes. An open page checks every 2 minutes while someone is using it.
 - `PUBLIC=1` accepts outside visitors, sends login cookies over HTTPS only, and allows 100 new accounts per
-  network address per day. There is no password reset yet.
+  network address per day.
+- A forgotten password can only be reset with the account's recovery code, which is shown once, when the account is made.
+  Only its hash is stored, so nobody can look it up. It works once: a reset logs the account out everywhere and gives a new
+  code. Logged-in people can replace theirs with their password; accounts made before this existed have none until they do.
 - Annotations belong to one text version of a bill, because positions differ between versions.
 - The Congress.gov API has no title search, so the search box uses GovInfo's search (same API key) plus bills already saved
   in the database. It covers every Congress since 1993 and also accepts numbers such as "HR 3684". Half-typed words

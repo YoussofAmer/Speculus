@@ -147,20 +147,24 @@
     <form>
       <h2 id="login-title">Log in</h2>
       <label>Username <input name="username" autocomplete="username" required maxlength="30" autocapitalize="none" spellcheck="false"></label>
-      <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <label id="login-code" hidden>Recovery code <input name="code" autocomplete="off" required disabled maxlength="60" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"></label>
+      <label><span id="login-password">Password</span> <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <p id="login-hint" hidden>You got this code when you made your account. Resetting your password logs you out everywhere else.
+        Without the code, a forgotten password can't be reset.</p>
       <fieldset id="party" hidden disabled>
         <legend>What is your political affiliation?</legend>
         <label class="blue"><input type="radio" name="party" value="left" required> Left-wing (blue)</label>
         <label class="purple"><input type="radio" name="party" value="moderate"> Moderate (purple)</label>
         <label class="red"><input type="radio" name="party" value="conservative"> Right-wing (red)</label>
         <p>Your username and choice are never shown to other people. Your votes count toward your group's totals.
-          Each browser can make one account. The choice can't be changed later, and a forgotten password can't be reset yet.
+          Each browser can make one account. The choice can't be changed later. Next you get a recovery code, the only way to reset a forgotten password.
           You can delete your account at any time.</p>
       </fieldset>
       <p id="login-error" class="error" role="alert"></p>
       <div class="actions">
         <button type="submit" class="primary">Log in</button>
         <button type="button" id="login-switch">Create an account</button>
+        <button type="button" id="login-forgot">Forgot password?</button>
         <button type="button" id="login-cancel">Cancel</button>
       </div>
     </form>
@@ -198,6 +202,31 @@
         <button type="button" id="suspend-cancel">Cancel</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="new-code" aria-labelledby="new-code-title">
+    <form>
+      <h2 id="new-code-title">Get a recovery code</h2>
+      <p>A recovery code resets your password if you forget it. A new code replaces any you already have.</p>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <p id="new-code-error" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="primary">Get a code</button>
+        <button type="button" id="new-code-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="recovery" aria-labelledby="recovery-title">
+    <h2 id="recovery-title">Save your recovery code</h2>
+    <p>It is the only way to reset your password, and it is shown only once. Keep it in a password manager or write it down.
+      Anyone who has it can get into your account.</p>
+    <output id="recovery-code"></output>
+    <p>It works once. You get a new one whenever you reset your password.</p>
+    <div class="actions">
+      <button type="button" id="recovery-copy">Copy</button>
+      <button type="button" id="recovery-done" class="primary">I saved it</button>
+    </div>
   </dialog>
 
   <dialog id="delete-account" aria-labelledby="delete-title">

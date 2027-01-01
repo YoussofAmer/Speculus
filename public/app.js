@@ -1185,7 +1185,9 @@ function renderAccount() {
   if (!me) return $("account").replaceChildren(button);
   const remove = el("button", { type: "button", textContent: "Delete account" });
   remove.addEventListener("click", () => { $("delete-error").textContent = ""; $("delete-account").showModal(); });
-  $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, moderateButton, button, remove, scoreView(me.score));
+  const code = el("button", { type: "button", textContent: me.hasRecoveryCode ? "New recovery code" : "Get a recovery code" });
+  code.addEventListener("click", () => { $("new-code-error").textContent = ""; $("new-code").showModal(); });
+  $("account").replaceChildren(el("strong", { textContent: me.username }), inboxButton, moderateButton, button, code, remove, scoreView(me.score));
   if (suspension()) $("account").append(el("p", { className: "suspended", textContent: `${suspension()} You can still read, keep private notes and delete what you wrote.` }));
 }
 
@@ -1203,6 +1205,47 @@ $("delete-account").querySelector("form").addEventListener("submit", async (e) =
   }
 });
 
+/** Shows a recovery code, which the server cannot show again, until the person says that they saved it. */
+function showRecoveryCode(code) {
+  $("recovery-code").textContent = code;
+  $("recovery-copy").textContent = "Copy";
+  $("recovery").showModal();
+  return new Promise((resolve) => $("recovery").addEventListener("close", () => {
+    $("recovery-code").textContent = "";
+    resolve();
+  }, { once: true }));
+}
+$("recovery").addEventListener("cancel", (e) => e.preventDefault()); // Escape is easy to press by accident
+$("recovery-done").addEventListener("click", () => $("recovery").close());
+$("recovery-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("recovery-code").textContent);
+    $("recovery-copy").textContent = "Copied";
+  } catch {
+    getSelection().selectAllChildren($("recovery-code")); // ready for copying by hand
+  }
+});
+
+$("new-code-cancel").addEventListener("click", () => $("new-code").close());
+$("new-code").querySelector("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target, submit = form.querySelector(".primary");
+  submit.disabled = true;
+  $("new-code-error").textContent = "";
+  try {
+    const { recoveryCode } = await postJson("/api/recovery-code", Object.fromEntries(new FormData(form)));
+    form.reset();
+    $("new-code").close();
+    me.hasRecoveryCode = true;
+    renderAccount();
+    await showRecoveryCode(recoveryCode);
+  } catch (error) {
+    $("new-code-error").textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 async function logOut() {
   if (!(await store.settle()) && !confirm("Some changes are not saved and will be lost. Log out anyway?")) return;
   try {
@@ -1213,24 +1256,29 @@ async function logOut() {
   }
 }
 
-let signingUp = false;
-function setLoginMode(signup) {
-  signingUp = signup;
-  const text = signup ? "Create an account" : "Log in";
+let loginMode = "login"; // or "signup" or "reset"
+function setLoginMode(mode) {
+  loginMode = mode;
+  const signup = mode === "signup", reset = mode === "reset";
+  const text = { login: "Log in", signup: "Create an account", reset: "Reset your password" }[mode];
   $("login-title").textContent = text;
   $("login").querySelector(".primary").textContent = text;
-  $("login-switch").textContent = signup ? "I have an account" : "Create an account";
+  $("login-switch").textContent = signup ? "I have an account" : reset ? "Back to log in" : "Create an account";
+  $("login-forgot").hidden = mode !== "login";
+  $("login-code").hidden = $("login-code").querySelector("input").disabled = $("login-hint").hidden = !reset;
+  $("login-password").textContent = reset ? "New password" : "Password";
   $("party").hidden = $("party").disabled = !signup;
   const password = $("login").querySelector("[name=password]");
-  password.autocomplete = signup ? "new-password" : "current-password";
-  password.minLength = signup ? 8 : 0;
+  password.autocomplete = signup || reset ? "new-password" : "current-password";
+  password.minLength = signup || reset ? 8 : 0;
   $("login-error").textContent = "";
 }
 function openLogin() {
-  setLoginMode(false);
+  setLoginMode("login");
   $("login").showModal();
 }
-$("login-switch").addEventListener("click", () => setLoginMode(!signingUp));
+$("login-switch").addEventListener("click", () => setLoginMode(loginMode === "login" ? "signup" : "login"));
+$("login-forgot").addEventListener("click", () => setLoginMode("reset"));
 $("login-cancel").addEventListener("click", () => $("login").close());
 $("login").querySelector("form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1238,7 +1286,12 @@ $("login").querySelector("form").addEventListener("submit", async (e) => {
   submit.disabled = true;
   $("login-error").textContent = "";
   try {
-    await postJson(signingUp ? "/api/signup" : "/api/login", Object.fromEntries(new FormData(e.target)));
+    const url = { login: "/api/login", signup: "/api/signup", reset: "/api/reset-password" }[loginMode];
+    const { recoveryCode } = await postJson(url, Object.fromEntries(new FormData(e.target)));
+    if (recoveryCode) {
+      $("login").close();
+      await showRecoveryCode(recoveryCode);
+    }
     accountChanged();
   } catch (error) {
     $("login-error").textContent = error.message;
@@ -1338,7 +1391,7 @@ $("continue").addEventListener("click", () => openDocument(last, last.version));
 $("join").hidden = !!me;
 $("join").addEventListener("click", () => {
   openLogin();
-  setLoginMode(true);
+  setLoginMode("signup");
 });
 // Notable bills are links that server.py puts in the page. A plain click opens the bill without loading the page again.
 $("notable").addEventListener("click", (e) => {

@@ -354,7 +354,9 @@ fieldset { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); 
 #party p { color: var(--muted); font-size: 13px; }
 .error { color: var(--red); }
 .error:not(:empty) { margin-bottom: 10px; }
-#delete-account p { margin-bottom: 10px; }
+#delete-account p, #new-code p, #recovery p { margin-bottom: 10px; }
+#login-hint { margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+#recovery-code { display: block; margin-bottom: 10px; padding: 10px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; font: 650 16px/1.5 monospace; text-align: center; user-select: all; -webkit-user-select: all; }
 .actions .danger { color: var(--red); font-weight: 650; }
 .actions .primary { color: var(--ink); font-weight: 650; }
 

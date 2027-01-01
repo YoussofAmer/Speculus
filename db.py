@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     party         TEXT NOT NULL CHECK (party IN ('left', 'moderate', 'conservative')),
     created_at    TEXT NOT NULL,
-    is_moderator  INTEGER NOT NULL DEFAULT 0   -- set by make_moderator.py
+    is_moderator  INTEGER NOT NULL DEFAULT 0,  -- set by make_moderator.py
+    recovery_hash TEXT                         -- of the code that resets the password; NULL until the account has one
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users (lower(username));
 
@@ -250,7 +251,7 @@ def init():
                                   ("annotations", "sources TEXT NOT NULL DEFAULT '[]'"),
                                   ("annotations", "locked INTEGER NOT NULL DEFAULT 0"),
                                   ("annotations", "published_at TEXT"), ("annotations", "edited_at TEXT"),
-                                  ("users", "is_moderator INTEGER NOT NULL DEFAULT 0"),
+                                  ("users", "is_moderator INTEGER NOT NULL DEFAULT 0"), ("users", "recovery_hash TEXT"),
                                   ("comments", "hidden INTEGER NOT NULL DEFAULT 0"), ("notifications", "kind TEXT")):
                 if column.split()[0] not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
@@ -279,6 +280,7 @@ def init():
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS published_at TEXT")
         c.execute("ALTER TABLE annotations ADD COLUMN IF NOT EXISTS edited_at TEXT")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_moderator INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_hash TEXT")
         c.execute("ALTER TABLE comments ADD COLUMN IF NOT EXISTS hidden INTEGER NOT NULL DEFAULT 0")
         c.execute("ALTER TABLE notifications ADD COLUMN IF NOT EXISTS kind TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS annotations_user ON annotations (user_id)")
@@ -313,7 +315,7 @@ def check_device(device_hash):
         raise Refused("This browser can't make a new account, because its last one was suspended.")
 
 
-def create_user(username, password_hash, party, device_hash, address_hash=None, daily_limit=0):
+def create_user(username, password_hash, recovery_hash, party, device_hash, address_hash=None, daily_limit=0):
     """Returns the new user's id, or None if the name is taken. Call check_device first.
 
     With an address_hash, raises TooManySignups once daily_limit accounts were made from it.
@@ -327,10 +329,11 @@ def create_user(username, password_hash, party, device_hash, address_hash=None, 
             if c.execute("SELECT count(*) AS n FROM signups WHERE address_hash = :address",
                          {"address": address_hash}).fetchone()["n"] >= daily_limit:
                 raise TooManySignups
-        row = c.execute("""INSERT INTO users (username, password_hash, party, created_at)
-                           VALUES (:username, :password_hash, :party, :now)
+        row = c.execute("""INSERT INTO users (username, password_hash, recovery_hash, party, created_at)
+                           VALUES (:username, :password_hash, :recovery_hash, :party, :now)
                            ON CONFLICT DO NOTHING RETURNING id""",
-                        {"username": username, "password_hash": password_hash, "party": party, "now": now()}).fetchone()
+                        {"username": username, "password_hash": password_hash, "recovery_hash": recovery_hash,
+                         "party": party, "now": now()}).fetchone()
         if row is None:
             return None
         if not _claim_device(c, device_hash, row["id"]):  # two sign-ups at once; this undoes the second
@@ -360,6 +363,32 @@ def find_login(username):
                          {"username": username}).fetchone()
 
 
+def set_recovery(user_id, recovery_hash):
+    """Gives the account a new recovery code, which replaces the old one."""
+    with connect() as c:
+        c.execute("UPDATE users SET recovery_hash = :new WHERE id = :id", {"new": recovery_hash, "id": user_id})
+
+
+def can_recover(username, recovery_hash):
+    with connect() as c:
+        return c.execute("SELECT id FROM users WHERE lower(username) = lower(:username) AND recovery_hash = :code",
+                         {"username": username, "code": recovery_hash}).fetchone() is not None
+
+
+def reset_password(username, recovery_hash, password_hash, new_recovery_hash):
+    """Uses up a recovery code and logs the account out everywhere. Returns the user's id, or None if the code is wrong."""
+    with connect() as c:
+        # One statement, so that two requests at once cannot both use the code.
+        row = c.execute("""UPDATE users SET password_hash = :password, recovery_hash = :new
+                           WHERE lower(username) = lower(:username) AND recovery_hash = :code RETURNING id""",
+                        {"password": password_hash, "new": new_recovery_hash, "username": username,
+                         "code": recovery_hash}).fetchone()
+        if row is None:
+            return None
+        c.execute("DELETE FROM sessions WHERE user_id = :id", {"id": row["id"]})
+        return row["id"]
+
+
 def create_session(token_hash, user_id, days):
     with connect() as c:
         c.execute("DELETE FROM sessions WHERE expires_at <= :now", {"now": int(time.time())})
@@ -374,7 +403,8 @@ def delete_session(token_hash):
 
 def session_user(token_hash):
     with connect() as c:
-        return c.execute("""SELECT u.id, u.username, u.party, u.is_moderator FROM sessions s JOIN users u ON u.id = s.user_id
+        return c.execute("""SELECT u.id, u.username, u.party, u.is_moderator, u.recovery_hash IS NOT NULL AS has_recovery
+                            FROM sessions s JOIN users u ON u.id = s.user_id
                             WHERE s.token_hash = :token AND s.expires_at > :now""",
                          {"token": token_hash, "now": int(time.time())}).fetchone()
 

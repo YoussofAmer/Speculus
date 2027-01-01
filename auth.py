@@ -1,4 +1,4 @@
-"""Password hashing, session tokens and login throttling."""
+"""Password hashing, session tokens, recovery codes and login throttling."""
 import hashlib
 import hmac
 import secrets
@@ -40,6 +40,20 @@ def new_token():
 def token_hash(token):
     """Only this is stored, so a copy of the database cannot be used to log in."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+_CODE_LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # 32, without I, L, O and U, which are easy to misread
+
+
+def new_recovery_code():
+    """Such as "7K2M-9QXR-...": 100 random bits, far too many to guess."""
+    return "-".join("".join(secrets.choice(_CODE_LETTERS) for _ in range(4)) for _ in range(5))
+
+
+def recovery_hash(code):
+    """Only this is stored. Spaces, hyphens, small letters and misread letters do not matter."""
+    plain = "".join(ch for ch in code.upper() if ch.isalnum()).translate(str.maketrans("OIL", "011"))
+    return token_hash(plain)
 
 
 def start_attempt(username):

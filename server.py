@@ -14,6 +14,8 @@ GET /api/status/119/hr/1                            -> how far a bill got: intro
 GET /api/sources/119/hr/1                           -> committee reports and other official sources about a bill
 GET /api/me                                         -> the logged-in user, or null
 POST /api/signup, /api/login, /api/logout, /api/delete-account
+POST /api/reset-password                            -> with a recovery code: {"username", "code", "password"}
+POST /api/recovery-code                             -> a new recovery code, for your password; signing up and resetting give one too
 GET /api/annotations                                -> your own annotations
 GET /api/annotations?version=BILLS-119hr1enr        -> other people's public ones, without their names
 PUT, DELETE /api/annotations/<id>                   -> save or delete one of yours
@@ -661,6 +663,11 @@ def check_target(data):
     return note, comment
 
 
+def check_new_password(password):
+    if len(password) < 8:
+        raise ApiError(400, "Passwords need at least 8 characters.")
+
+
 def check_account(data, signup):
     username, password = (data.get(k) if isinstance(data, dict) else None for k in ("username", "password"))
     if not isinstance(username, str) or not isinstance(password, str) or len(password) > 200:
@@ -670,8 +677,7 @@ def check_account(data, signup):
     if signup:
         if not re.fullmatch(r"[A-Za-z0-9_-]{3,30}", username):
             raise ApiError(400, "Usernames need 3 to 30 letters, numbers, hyphens or underscores.")
-        if len(password) < 8:
-            raise ApiError(400, "Passwords need at least 8 characters.")
+        check_new_password(password)
         if not isinstance(data.get("party"), str) or data["party"] not in db.PARTIES:
             raise ApiError(400, "Choose the party you associate with.")
     return username, password
@@ -774,6 +780,7 @@ class Handler(SimpleHTTPRequestHandler):
             user = self.user()
             return {"user": user and {"username": user["username"], "party": user["party"],
                                       "moderator": bool(user["is_moderator"]),
+                                      "hasRecoveryCode": bool(user["has_recovery"]),
                                       "suspendedUntil": db.suspended_until(user["id"]),
                                       "score": db.score(user["id"])}}
         if match and match[2] in BILL_TYPES:
@@ -898,21 +905,56 @@ class Handler(SimpleHTTPRequestHandler):
             return {"ok": True}
         if path == "/api/delete-account":
             return self.delete_account()
+        if path == "/api/recovery-code":
+            return self.new_recovery_code()
+        if path == "/api/reset-password":
+            return self.reset_password()
         if path not in ("/api/signup", "/api/login"):
             raise ApiError(404, "Not found.")
         data = self.read_json()
         username, password = check_account(data, signup=path == "/api/signup")
+        answer = {"ok": True}
         if path == "/api/signup":
-            user_id = self.create_user(username, password, data["party"])
+            answer["recoveryCode"] = auth.new_recovery_code()
+            user_id = self.create_user(username, password, answer["recoveryCode"], data["party"])
             if user_id is None:
                 raise ApiError(409, "That username is taken.")
         else:
             user_id = self.check_login(username, password)
             db.remember_device(self.device(), user_id)
+        self.start_session(user_id)
+        return answer
+
+    def start_session(self, user_id):
         token = auth.new_token()
         db.create_session(auth.token_hash(token), user_id, auth.SESSION_DAYS)
         self.set_cookie(token, auth.SESSION_DAYS * 86400)
-        return {"ok": True}
+
+    def reset_password(self):
+        """Sets a new password for whoever has the account's recovery code, and logs them in."""
+        self.limit("login")
+        data = self.read_json()
+        username, code, password = (data.get(k) if isinstance(data, dict) else None for k in ("username", "code", "password"))
+        if not all(isinstance(value, str) and len(value) <= 200 for value in (username, code, password)):
+            raise ApiError(400, "Enter your username, recovery code and a new password.")
+        check_new_password(password)
+        # Wrong codes do not count against the account: nobody can guess one, but anyone could lock its owner out.
+        used, new_code = auth.recovery_hash(code), auth.new_recovery_code()
+        user_id = None
+        if db.can_recover(username, used):  # before the slow password hash
+            user_id = db.reset_password(username, used, auth.hash_password(password), auth.recovery_hash(new_code))
+        if user_id is None:
+            raise ApiError(403, "Wrong username or recovery code.")
+        auth.clear_failures(username)
+        db.remember_device(self.device(), user_id)
+        self.start_session(user_id)
+        return {"ok": True, "recoveryCode": new_code}
+
+    def new_recovery_code(self):
+        user = self.confirm_password()
+        code = auth.new_recovery_code()
+        db.set_recovery(user["id"], auth.recovery_hash(code))
+        return {"ok": True, "recoveryCode": code}
 
     def set_cookie(self, token, seconds, name="session"):
         secure = "; Secure" if is_public() else ""
@@ -954,14 +996,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self.address_hash() if self.headers.get("CF-Connecting-IP") else None
         return self.client_address[0]
 
-    def create_user(self, username, password, party):
+    def create_user(self, username, password, recovery_code, party):
         device = self.device()
         db.check_device(device)
         address = self.address_hash() if is_public() else None
         try:
             if address and db.signups_today(address) >= SIGNUPS_PER_DAY:  # before the slow password hash
                 raise db.TooManySignups
-            return db.create_user(username, auth.hash_password(password), party, device, address, SIGNUPS_PER_DAY)
+            return db.create_user(username, auth.hash_password(password), auth.recovery_hash(recovery_code), party, device,
+                                  address, SIGNUPS_PER_DAY)
         except db.TooManySignups:
             raise ApiError(429, "Too many accounts were created from your network today. Try again tomorrow.")
 
@@ -979,7 +1022,8 @@ class Handler(SimpleHTTPRequestHandler):
         salt = os.environ.get("ADDRESS_SALT") or _random_salt
         return hmac.new(salt.encode(), str(ip).encode(), hashlib.sha256).hexdigest()
 
-    def delete_account(self):
+    def confirm_password(self):
+        """The logged-in user, if the request has their password."""
         user = self.require_user()
         data = self.read_json()
         password = data.get("password") if isinstance(data, dict) else None
@@ -989,6 +1033,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.check_login(user["username"], password)
         except ApiError as error:
             raise ApiError(error.status, "Wrong password." if error.status == 403 else str(error))
+        return user
+
+    def delete_account(self):
+        user = self.confirm_password()
         db.delete_user(user["id"])
         self.set_cookie("", 0)
         return {"ok": True}
