@@ -90,28 +90,30 @@ function drawPaper(canvas, width, height, look) {
   const ratio = Math.min(devicePixelRatio || 1, 2);
   const size = Math.max(1, Math.round(CELL * ratio)), cell = size / ratio; // whole screen pixels keep the squares even
   const w = Math.ceil(width / cell), h = Math.ceil(height / cell);
-  const random = randomFrom(11), small = width < 600 ? .6 : 1;
-  const shade = creases(random, w, h, cell, small);
-  const back = tornField(random, w, h, cell, 9 * small, 5 * small);
+  const small = Math.min(1, Math.max(.6, .6 + (width - 600) / 500)); // gradual, so that nothing jumps while resizing
+  // Each part has its own random numbers: a larger panel has more creases, and those must not change the tears.
+  const shade = creases(randomFrom(11), w, h, cell, small);
+  const back = tornField(randomFrom(12), w, h, cell, 9 * small, 5 * small);
   // Each rip is where a piece is missing: [side, centre from 0 to 1, half its width, depth].
-  const front = tornField(random, w, h, cell, 13 * small, 6 * small, [
+  const front = tornField(randomFrom(13), w, h, cell, 13 * small, 6 * small, [
     ["top", .9, 120, 20], ["left", .43, 60, 16], ["right", .7, 80, 12], ["bottom", .8, 170, 24], ["bottom", .12, 80, 13],
   ].map(([side, centre, half, deep]) => [side, centre, half * small, deep * small]));
 
   const squares = newCanvas(w, h), sc = squares.getContext("2d"), image = sc.createImageData(w, h);
+  const pixels = new Uint32Array(image.data.buffer); // a whole pixel at a time is faster; the bytes are in reverse order
+  const { frame, shadow, under, crease, paper, fibre } = Object.fromEntries(Object.entries(look).map(([name, [r, g, b]]) => [name, (255 << 24 | b << 16 | g << 8 | r) >>> 0]));
   for (let y = 0, i = 0; y < h; y++) {
     for (let x = 0; x < w; x++, i++) {
       const threshold = BAYER[y & 7][x & 7], inside = front[i];
-      let colour = look.frame;
+      let colour = frame;
       if (inside > 0) {
         const calm = .25 + .75 * Math.min(1, Math.abs(x / w * 2 - 1) ** 3 + (y / h * 2 - 1) ** 4); // fewer dots where people read
-        if ((1 - inside / (13 * small)) * .95 > threshold) colour = look.fibre;
-        else colour = -shade[i] * calm * .62 - .05 > threshold ? look.crease : look.paper;
+        if ((1 - inside / (13 * small)) * .95 > threshold) colour = fibre;
+        else colour = -shade[i] * calm * .62 - .05 > threshold ? crease : paper;
       } else if (back[i] > 0) {
-        colour = (1 + inside / (15 * small)) * .9 > threshold ? look.shadow : look.under; // the top sheet's shadow
+        colour = (1 + inside / (15 * small)) * .9 > threshold ? shadow : under; // the top sheet's shadow
       }
-      image.data.set(colour, i * 4);
-      image.data[i * 4 + 3] = 255;
+      pixels[i] = colour;
     }
   }
   sc.putImageData(image, 0, 0);
@@ -140,10 +142,6 @@ function update() {
   reader.classList.add("on-paper");
 }
 
-let timer;
-new ResizeObserver(() => {
-  clearTimeout(timer);
-  timer = setTimeout(update, reader.classList.contains("on-paper") ? 120 : 0); // wait until resizing stops
-}).observe(reader);
+new ResizeObserver(update).observe(reader); // at most once per frame, before it is shown, so the paper follows a resize live
 new MutationObserver(update).observe(root, { attributeFilter: ["class"] });
 update();
