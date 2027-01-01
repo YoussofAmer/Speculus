@@ -412,7 +412,7 @@ function placeExplanations(explained) {
 function showDocument() {
   const { doc } = state;
   $("doc-label").textContent = `${label(doc)} · Congress ${doc.congress}`;
-  $("doc-title").textContent = doc.title;
+  $("doc-title").textContent = doc.heading;
   $("version").replaceChildren(...doc.versions.map((v) =>
     new Option(v.date ? `${v.name} (${v.date.slice(0, 10)})` : v.name, v.id, false, v.id === doc.version)));
   $("version").hidden = !doc.version;
@@ -1339,6 +1339,14 @@ $("join").hidden = !!me;
 $("join").addEventListener("click", () => {
   openLogin();
   setLoginMode(true);
+});
+// Notable bills are links that server.py puts in the page. A plain click opens the bill without loading the page again.
+$("notable").addEventListener("click", (e) => {
+  const link = e.target.closest("a");
+  if (!link || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  const [, , congress, type, number] = link.pathname.split("/");
+  openDocument({ congress, type, number });
 });
 $("browse").addEventListener("click", () => {
   showPane("list");

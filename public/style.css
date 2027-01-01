@@ -68,6 +68,10 @@ select, input, textarea, .status button, #more {
 #welcome h2 { margin: 28px 0 8px; }
 #welcome ul { padding-left: 20px; }
 #welcome li { margin: 6px 0; }
+#notable { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 18px 24px; }
+#notable h3 { margin: 0 0 6px; font-size: 15px; }
+#notable ul { margin: 0; padding: 0; list-style: none; font-size: 15px; }
+#notable a { color: inherit; text-underline-offset: 3px; }
 #welcome .actions { align-items: center; gap: 10px; margin-top: 18px; font-size: 15px; }
 #welcome .actions button:not(.reader-theme) { padding: 7px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); }
 #welcome .actions button:hover { border-color: var(--muted); }

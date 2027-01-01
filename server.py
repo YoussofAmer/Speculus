@@ -2,6 +2,7 @@
 
 Needs only the Python standard library, plus psycopg when DATABASE_URL is set.
 
+GET /                                               -> index.html with links to notable bills
 GET /bill/119/hr/1                                  -> index.html with that bill in it, for links and search engines
 GET /sitemap.xml                                    -> the bills that search engines should look at
 GET /api/bills?congress=119&type=hr&offset=0        -> a page of bills
@@ -49,6 +50,7 @@ import auth
 import bill_status
 import categories
 import db
+import notable_bills
 import profanity
 import sources
 
@@ -445,10 +447,14 @@ def get_document(congress, bill_type, number, wanted):
     if found:
         refresh_later(congress, bill_type, number)
     title, versions, current, text = found or download_document(congress, bill_type, number, wanted)
+    known_as = notable_bills.extra_name((congress, bill_type, number), title)
+    heading = f"{known_as}: {title}" if known_as else title
+    short = known_as if known_as and len(title) > 70 else heading  # search engines cut long titles off
     return {
         "congress": congress, "type": bill_type, "number": number,
         "title": title,
-        "pageTitle": f"{bill_name(congress, bill_type, number)}: {title} | Speculus",
+        "heading": heading,
+        "pageTitle": f"{bill_name(congress, bill_type, number)}: {short} | Speculus",
         "versions": [{k: v[k] for k in ("id", "name", "date")} for v in versions],
         "version": current and current["id"],
         "sourceUrl": current and current["url"],
@@ -463,10 +469,18 @@ def bill_name(congress, bill_type, number):
     return f"{BILL_TYPES[bill_type]} {number} ({n}{ending} Congress)"
 
 
-def fill_page(changes):
-    """index.html with some of its parts replaced. Each must be there, so that a change to the page cannot go unnoticed."""
+def notable_links():
+    """The home page's list of notable bills. These are real links, so that search engines can follow them."""
+    return "".join(
+        f"<section><h3>{html.escape(topic)}</h3><ul>"
+        + "".join(f'<li><a href="/bill/{"/".join(bill)}" title="{bill_name(*bill)}">{html.escape(name)}</a></li>' for bill, name in bills)
+        + "</ul></section>\n" for topic, bills in notable_bills.BY_TOPIC.items())
+
+
+def fill_page(changes=()):
+    """index.html with the notable bills and some of its parts replaced. Each must be there, so that a change to the page cannot go unnoticed."""
     page = (ROOT / "public" / "index.html").read_text(encoding="utf-8")
-    for pattern, new in changes:
+    for pattern, new in [(r'(?<=<div id="notable">)(?=</div>)', notable_links()), *changes]:
         page, found = re.subn(pattern, lambda _: new, page, count=1)
         if not found:
             raise RuntimeError(f"index.html has no {pattern}")
@@ -479,7 +493,7 @@ def bill_page(doc):
     title, address = html.escape(doc["pageTitle"]), f"{SITE}/bill/{doc['congress']}/{doc['type']}/{doc['number']}"
     status = db.saved_statuses([doc]).get((int(doc["congress"]), doc["type"], int(doc["number"])))
     latest = f" Status: {status['text']}" if status and status["text"] else ""
-    about = html.escape(f"Read, annotate and discuss the text of {name}, {doc['title'].rstrip('.')}.{latest}")
+    about = html.escape(f"Read, annotate and discuss the text of {name}, {doc['heading'].rstrip('.')}.{latest}")
     text = doc["text"] or ""
     # The text is only sent once. Its length in UTF-16 units tells app.js whether it arrived unchanged.
     data = json.dumps({**doc, "text": None, "textLength": len(text.encode("utf-16-le", "surrogatepass")) // 2})
@@ -496,7 +510,7 @@ def bill_page(doc):
         (r'<section id="welcome">', '<section id="welcome" hidden>'),
         (r'<header id="doc-header" hidden>', '<header id="doc-header">'),
         (r'<span id="doc-label"></span>', f'<span id="doc-label">{html.escape(name)}</span>'),
-        (r'(?<=id="doc-title">)(?=</)', html.escape(doc["title"])),
+        (r'(?<=id="doc-title">)(?=</)', html.escape(doc["heading"])),
         # Browsers do not run this kind of script, so the CSP allows it. "<" could end it early.
         (r"</body>", '<script type="application/json" id="doc-data">' + data.replace("<", "\\u003c") + "</script>\n</body>"),
         (r'<div id="doc-text"></div>', f'<div id="doc-text" class="raw">{body}</div>'),
@@ -679,6 +693,9 @@ class Handler(SimpleHTTPRequestHandler):
     def send_page(self, url):
         """Answers the addresses that are not files in public/. Returns False for all others."""
         self.new_cookies = []
+        if url.path in ("/", "/index.html"):
+            self.send_body(200, fill_page().encode("utf-8"), "text/html")
+            return True
         bill = re.fullmatch(r"/bill/([0-9]{1,3})/([a-z]+)/([0-9]{1,6})/?", url.path)
         if url.path != "/sitemap.xml" and not (bill and bill[2] in BILL_TYPES):
             return False
